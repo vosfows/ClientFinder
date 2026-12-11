@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createAppServer } from '../src/server/server.js';
 import { icon, scoreRingHtml } from '../public/ui-icons.js';
 
 test('ui-icons provides offline inline SVGs and clamps/escapes score rings safely (Review Focus #5)', () => {
@@ -84,5 +85,61 @@ test('Minimal Bento index.html and styles.css define zero-FOUC Light/Dark theme,
     '.toast-error',
   ]) {
     assert.ok(css.includes(token), `styles.css missing ${token}`);
+  }
+});
+
+test('app.js wires Bento theme toggle, queue click-throughs, preset chips, row-click isolation, 4-tab drawer, rated_only, settings tabs, and shortcuts (Review Focus #5)', () => {
+  const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+
+  for (const token of [
+    "./ui-icons.js",
+    'scoreRingHtml',
+    'phcf-theme',
+    'btnThemeToggle',
+    'dataset.theme',
+    'navBadgeQueue',
+    'navBadgeLeads',
+    'topbarQuotaPill',
+    'ratedNoSite',
+    'not_closed',
+    'engaged',
+    'syncFilterChips',
+    'btnToggleMoreFilters',
+    'btnClearFilters',
+    'leadsResultCount',
+    "closest('a, button, input, select, label')",
+    'drawerTab',
+    'data-drawer-tab',
+    'drawer-alerts',
+    'drawer-tabs',
+    'drawer-tab-panel',
+    'rated_only',
+    'campaign-progress',
+    'data-settings-tab',
+    'data-settings-pane',
+    "e.key === 'Escape'",
+    "e.key.toLowerCase() === 'k'",
+  ]) {
+    assert.ok(js.includes(token), `app.js missing ${token}`);
+  }
+
+  // Verify safety banners render before .drawer-tabs so they are never hidden behind a tab
+  const alertsIdx = js.indexOf('drawer-alerts');
+  const tabsIdx = js.indexOf('drawer-tabs');
+  assert.ok(alertsIdx > 0 && tabsIdx > alertsIdx, 'drawer-alerts must render above drawer-tabs');
+
+  // Verify no duplicate rating string inside the Website Audit column of the leads table
+  assert.doesNotMatch(js, /No Maps rating/);
+});
+
+test('server serves Minimal Bento static assets (/ui-icons.js, /styles.css, /app.js, /) with HTTP 200', async () => {
+  const app = createAppServer({ dbPath: ':memory:' });
+  try {
+    for (const url of ['/', '/styles.css', '/ui-icons.js', '/app.js']) {
+      const res = await app.inject({ method: 'GET', url });
+      assert.equal(res.status, 200, `${url} should return 200`);
+    }
+  } finally {
+    await app.close();
   }
 });

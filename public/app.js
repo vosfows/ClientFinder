@@ -4,13 +4,19 @@ import {
   openPreviewInNewTab,
   toggleMockupBanner,
 } from './mockup-exporter.js';
+import { icon, scoreRingHtml } from './ui-icons.js';
 
 const state = {
   view: 'queue',
+  settingsTab: 'profile',
+  drawerLeadId: null,
+  drawerTab: 'audit',
   niches: [],
   campaigns: [],
   settings: null,
   quotas: null,
+  mail: null,
+  metrics: null,
   currentLead: null,
   mockup: { leadId: null, baseHtml: '', html: '', fileName: 'preview.html', width: 390 },
 };
@@ -31,35 +37,53 @@ function safeHref(url) {
   return null;
 }
 
-// Maps accuracy flag from the API: 'ok' stays quiet, 'rough' and 'bad' are
-// visible on the row so a bad pin never gets walked to.
-function geoBadge(lead) {
-  if (isClosedLead(lead)) return statusBadge(lead);
-  const level = lead.geo_accuracy;
-  if (!level || level === 'ok') return '';
-  const label = level === 'bad' ? 'Bad Map Data' : 'Rough Map Data';
-  const reason = esc(lead.geo_accuracy_reason || '');
-  return ` · <span class="badge badge-geo-${esc(level)}" title="${reason}">${label}</span>`;
+function shortHost(url) {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.replace(/^www\./i, '') + (parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.slice(0, 24) : '');
+  } catch {
+    return String(url).slice(0, 36);
+  }
+}
+
+function hasPositiveRating(lead) {
+  return Number(lead?.rating || 0) > 0 || Number(lead?.review_count || 0) > 0;
+}
+
+function formatRatingSummary(lead) {
+  if (!hasPositiveRating(lead)) return 'Unrated';
+  const stars = Number(lead.rating || 0).toFixed(1);
+  const reviews = Number(lead.review_count || 0);
+  return `★ ${stars} (${reviews})`;
 }
 
 function isClosedLead(lead) {
   return lead.business_state === 'temporarily_closed' || lead.business_state === 'permanently_closed';
 }
 
-// A closed store is not a map-accuracy problem, it is a do-not-visit problem.
 function statusBadge(lead) {
   if (!isClosedLead(lead)) return '';
   const permanent = lead.business_state === 'permanently_closed';
   const label = permanent ? 'Permanently Closed' : 'Temporarily Closed';
   const raw = esc(lead.business_status || '');
-  return ` · <span class="badge ${permanent ? 'badge-closed' : 'badge-temp'}" title="${raw}">${label}</span>`;
+  return `<span class="badge ${permanent ? 'badge-closed' : 'badge-temp'}" title="${raw}">${label}</span>`;
+}
+
+function geoBadge(lead) {
+  if (isClosedLead(lead)) return statusBadge(lead);
+  const level = lead.geo_accuracy;
+  if (!level || level === 'ok') return '';
+  const label = level === 'bad' ? 'Bad Map Data' : 'Rough Map Data';
+  const reason = esc(lead.geo_accuracy_reason || '');
+  return `<span class="badge badge-geo-${esc(level)}" title="${reason}">${label}</span>`;
 }
 
 let toastTimer = null;
-function toast(message, durationMs = 3000) {
+function toast(message, durationMs = 3200, variant = 'default') {
   const el = document.getElementById('toast');
   el.textContent = message;
-  el.classList.add('show');
+  el.className = `toast show${variant === 'success' ? ' toast-success' : variant === 'error' ? ' toast-error' : ''}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), durationMs);
 }
@@ -77,9 +101,9 @@ async function api(path, opts = {}) {
 async function copyText(text, label = 'Copied to clipboard') {
   try {
     await navigator.clipboard.writeText(text);
-    toast(label);
+    toast(label, 2600, 'success');
   } catch {
-    toast('Copy failed — please select text manually');
+    toast('Copy failed — please select text manually', 3500, 'error');
   }
 }
 
@@ -88,11 +112,34 @@ function runSafe(fn) {
     try {
       await fn(...args);
     } catch (err) {
-      toast(err.message || 'Something went wrong');
+      toast(err.message || 'Something went wrong', 4500, 'error');
     }
   };
 }
 
+// ==================== THEME (LIGHT / DARK) ====================
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem('phcf-theme', next);
+  } catch {
+    // Ignore storage quota / privacy mode restrictions
+  }
+  const meta = document.getElementById('metaThemeColor');
+  if (meta) meta.setAttribute('content', next === 'dark' ? '#090a0f' : '#f6f7f9');
+  const iconEl = document.getElementById('themeToggleIcon');
+  const labelEl = document.getElementById('themeToggleLabel');
+  if (iconEl) iconEl.innerHTML = icon(next === 'dark' ? 'sun' : 'moon');
+  if (labelEl) labelEl.textContent = next === 'dark' ? 'Light' : 'Dark';
+}
+
+function toggleTheme() {
+  const current = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  applyTheme(current === 'dark' ? 'light' : 'dark');
+}
+
+// ==================== NAVIGATION & TOPBAR STATUS ====================
 function switchView(viewName) {
   state.view = viewName;
   document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -101,46 +148,76 @@ function switchView(viewName) {
   document.querySelectorAll('.view').forEach((sec) => {
     sec.classList.toggle('active', sec.id === `view-${viewName}`);
   });
-  if (viewName === 'queue') loadQueue().catch((e) => toast(e.message));
-  if (viewName === 'leads') loadLeads().catch((e) => toast(e.message));
-  if (viewName === 'campaigns') loadCampaigns().catch((e) => toast(e.message));
-  if (viewName === 'settings') loadSettings().catch((e) => toast(e.message));
+  if (viewName === 'queue') loadQueue().catch((e) => toast(e.message, 4000, 'error'));
+  if (viewName === 'leads') loadLeads().catch((e) => toast(e.message, 4000, 'error'));
+  if (viewName === 'campaigns') loadCampaigns().catch((e) => toast(e.message, 4000, 'error'));
+  if (viewName === 'settings') loadSettings().catch((e) => toast(e.message, 4000, 'error'));
 }
 
-function renderSidebarQuota(quotas, mail = null) {
-  if (!quotas) return;
-  document.getElementById('sidebarQuota').innerHTML = `
-    <div><strong>API Usage (${esc(quotas.year_month)})</strong></div>
-    <div>Serper: ${esc(quotas.serper.used)} / ${esc(quotas.serper.cap)}</div>
-    <div>Places: ${esc(quotas.google_places.used)} / ${esc(quotas.google_places.cap)}</div>
-    <div>OSM: Free (no cap)</div>
-    ${mail ? `<div style="margin-top:6px;"><strong>Emails Today:</strong> ${esc(mail.emailsSentToday)} / ${esc(mail.dailyEmailCap)}</div>` : ''}
-  `;
+function switchSettingsTab(tabName) {
+  state.settingsTab = tabName;
+  document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.settingsTab === tabName);
+  });
+  document.querySelectorAll('[data-settings-pane]').forEach((pane) => {
+    pane.classList.toggle('active', pane.dataset.settingsPane === tabName);
+  });
 }
 
+function renderTopbarStatus(quotas = state.quotas, mail = state.mail, metrics = state.metrics) {
+  if (metrics) {
+    const queueCount = Number(metrics.hotReady || 0) + Number(metrics.followupsDue || 0);
+    const qBadge = document.getElementById('navBadgeQueue');
+    if (qBadge) {
+      qBadge.textContent = String(queueCount);
+      qBadge.style.display = queueCount > 0 ? 'inline-flex' : 'none';
+    }
+    const lBadge = document.getElementById('navBadgeLeads');
+    if (lBadge) lBadge.textContent = String(metrics.totalLeads ?? 0);
+  }
+  const pill = document.getElementById('topbarQuotaPill');
+  if (!pill) return;
+  const parts = [];
+  if (mail) {
+    parts.push(`Mail ${mail.emailsSentToday ?? 0}/${mail.dailyEmailCap ?? 15}`);
+  }
+  if (quotas?.serper) {
+    parts.push(`Serper ${quotas.serper.used}/${quotas.serper.cap}`);
+  }
+  pill.innerHTML = `${icon('sparkles')}<span>${esc(parts.join(' · ') || 'Quotas')}</span>`;
+}
+
+// ==================== VIEW 1: BENTO QUEUE ====================
 function formatLeadCard(lead, { isFollowup = false } = {}) {
   const topFinding = (lead.audit_findings || []).find((f) => f.safe_for_outreach)?.label || lead.website_status;
-  const ratingText = lead.rating ? `★ ${Number(lead.rating).toFixed(1)} (${lead.review_count || 0})` : 'Unrated (OSM/Manual)';
+  const waHref = safeHref(lead.wa_me_url);
+  const mapsHref = safeHref(lead.google_maps_url);
   return `
     <div class="lead-card">
-      <div>
-        <div class="lead-title">
-          <span>${esc(lead.name)}</span>
-          <span class="badge badge-${esc(lead.tier)}">${esc(lead.tier)} · ${esc(lead.score)}</span>
-          <span class="badge badge-stage">${esc(lead.stage)}</span>
-          ${lead.needs_manual_check ? '<span class="badge badge-check">Manual Check</span>' : ''}
+      <div class="lead-card-left">
+        ${scoreRingHtml(lead.score, lead.tier, 'md')}
+        <div style="min-width:0;flex:1;">
+          <div class="lead-title">
+            <span>${esc(lead.name)}</span>
+            <span class="badge badge-${esc(lead.tier)}">${esc(lead.tier)}</span>
+            <span class="badge badge-stage">${esc(lead.stage)}</span>
+            ${lead.needs_manual_check ? '<span class="badge badge-check">Manual Check</span>' : ''}
+            ${geoBadge(lead)}
+          </div>
+          <div class="lead-meta">${esc(lead.niche)} · ${esc(lead.city || 'PH')} · ${esc(formatRatingSummary(lead))} · ${esc(lead.phone_display || lead.email || 'Check contacts')}</div>
+          <div class="lead-finding">${esc(topFinding)}</div>
         </div>
-        <div class="lead-meta">${esc(lead.niche)} · ${esc(lead.city || 'PH')} · ${esc(ratingText)} · ${esc(lead.phone_display || lead.email || 'Check contacts')}</div>
-        <div class="lead-finding">${esc(topFinding)}</div>
       </div>
       <div class="lead-actions">
+        ${waHref ? `<a class="btn btn-wa btn-xs" href="${esc(waHref)}" target="_blank" rel="noopener" title="Open WhatsApp">${icon('whatsapp')}<span>WA</span></a>` : ''}
+        ${mapsHref ? `<a class="btn btn-secondary btn-xs" href="${esc(mapsHref)}" target="_blank" rel="noopener" title="Open Google Maps">${icon('mapPin')}<span>Maps</span></a>` : ''}
         ${
           isFollowup
-            ? `<button class="btn btn-primary btn-sm" data-action="log-followup" data-id="${lead.id}">Log Follow-up</button>
+            ? `<button class="btn btn-accent btn-sm" data-action="log-followup" data-id="${lead.id}">Log Follow-up</button>
                <button class="btn btn-secondary btn-sm" data-action="snooze" data-id="${lead.id}">Snooze +3d</button>`
             : ''
         }
-        <button class="btn btn-secondary btn-sm" data-action="open-lead" data-id="${lead.id}">Open</button>
+        <button class="btn btn-primary btn-sm" data-action="open-lead" data-id="${lead.id}">Open</button>
       </div>
     </div>
   `;
@@ -149,16 +226,51 @@ function formatLeadCard(lead, { isFollowup = false } = {}) {
 async function loadQueue() {
   const data = await api('/api/queue');
   state.quotas = data.quotas;
-  renderSidebarQuota(data.quotas, data.mail);
+  state.mail = data.mail;
+  state.metrics = data.metrics;
+  renderTopbarStatus(data.quotas, data.mail, data.metrics);
 
   const m = data.metrics;
   const cap = data.mail?.dailyEmailCap || 15;
+  const sentToday = m.emailsSentToday || 0;
+  const mailPct = Math.min(100, Math.round((sentToday / Math.max(1, cap)) * 100));
+
   document.getElementById('queueMetrics').innerHTML = `
-    <div class="metric-card"><div class="metric-label">Hot Leads Ready</div><div class="metric-value">${m.hotReady}</div></div>
-    <div class="metric-card"><div class="metric-label">Follow-ups Due</div><div class="metric-value">${m.followupsDue}</div></div>
-    <div class="metric-card"><div class="metric-label">Upcoming Calls</div><div class="metric-value">${m.upcomingConsultations || 0}</div></div>
-    <div class="metric-card"><div class="metric-label">Emails Today</div><div class="metric-value">${m.emailsSentToday || 0}/${cap}</div></div>
-    <div class="metric-card"><div class="metric-label">Replies / Calls / Won</div><div class="metric-value">${m.repliesAndCalls}</div></div>
+    <div class="metric-card metric-card-hero">
+      <div class="metric-top">
+        <span class="metric-label">Today's Focus</span>
+        ${icon('bolt')}
+      </div>
+      <div class="metric-value">${esc(m.hotReady)} Hot · ${esc(m.followupsDue)} Due</div>
+      <div>
+        <div class="metric-sub"><span>${esc(sentToday)} / ${esc(cap)} emails sent today</span><span>${mailPct}%</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width:${mailPct}%"></div></div>
+      </div>
+    </div>
+    <button type="button" class="metric-card metric-card-clickable" data-queue-jump="rated_no_site">
+      <div class="metric-top">
+        <span class="metric-label">★ Rated · No Site</span>
+        ${icon('star')}
+      </div>
+      <div class="metric-value">${esc(m.ratedNoSite ?? 0)}</div>
+      <div class="metric-sub"><span>Not closed · filter list</span>${icon('arrowRight')}</div>
+    </button>
+    <button type="button" class="metric-card metric-card-clickable" data-queue-jump="calls">
+      <div class="metric-top">
+        <span class="metric-label">Upcoming Calls</span>
+        ${icon('calendar')}
+      </div>
+      <div class="metric-value">${esc(m.upcomingConsultations || 0)}</div>
+      <div class="metric-sub"><span>Booked consultations</span>${icon('arrowRight')}</div>
+    </button>
+    <button type="button" class="metric-card metric-card-clickable" data-queue-jump="engaged">
+      <div class="metric-top">
+        <span class="metric-label">Replied / Calls / Won</span>
+        ${icon('check')}
+      </div>
+      <div class="metric-value">${esc(m.repliesAndCalls || 0)}</div>
+      <div class="metric-sub"><span>Active closing pipeline</span>${icon('arrowRight')}</div>
+    </button>
   `;
 
   const consultPanel = document.getElementById('consultationsPanel');
@@ -171,17 +283,20 @@ async function loadQueue() {
         const link = safeHref(l.meeting_link);
         return `
           <div class="lead-card">
-            <div>
-              <div class="lead-title">
-                <span>${esc(l.name)}</span>
-                <span class="badge badge-active">Call Booked</span>
+            <div class="lead-card-left">
+              ${scoreRingHtml(l.score, l.tier, 'sm')}
+              <div>
+                <div class="lead-title">
+                  <span>${esc(l.name)}</span>
+                  <span class="badge badge-active">Call Booked</span>
+                </div>
+                <div class="lead-meta">${esc(dt)} · ${esc(l.city || 'PH')} · ${esc(l.phone_display || l.email || '')}</div>
               </div>
-              <div class="lead-meta">${esc(dt)} · ${esc(l.city || 'PH')} · ${esc(l.phone_display || l.email || '')}</div>
             </div>
             <div class="lead-actions">
-              ${link ? `<a class="btn btn-primary btn-sm" href="${esc(link)}" target="_blank" rel="noopener">Join Call</a>` : ''}
-              <a class="btn btn-secondary btn-sm" href="/api/leads/${l.id}/consultation.ics">Download .ics</a>
-              <button class="btn btn-secondary btn-sm" data-action="open-lead" data-id="${l.id}">Call Prep</button>
+              ${link ? `<a class="btn btn-accent btn-sm" href="${esc(link)}" target="_blank" rel="noopener">Join Call</a>` : ''}
+              <a class="btn btn-secondary btn-sm" href="/api/leads/${l.id}/consultation.ics">${icon('download')}<span>.ics</span></a>
+              <button class="btn btn-primary btn-sm" data-action="open-lead" data-id="${l.id}">Call Prep</button>
             </div>
           </div>`;
       })
@@ -200,88 +315,221 @@ async function loadQueue() {
 
   document.getElementById('followupsDueList').innerHTML = data.followupsDue.length
     ? data.followupsDue.map((l) => formatLeadCard(l, { isFollowup: true })).join('')
-    : '<div class="empty-state">No follow-ups due today. Mark leads as Contacted to auto-schedule Day-3 and Day-7 reminders.</div>';
+    : '<div class="empty-state">No follow-ups due today. Send an initial email or mark leads as Contacted to auto-schedule Day-3 and Day-7 reminders.</div>';
 
   document.getElementById('freshHotList').innerHTML = data.hotLeads.length
     ? data.hotLeads.map((l) => formatLeadCard(l)).join('')
-    : '<div class="empty-state">No fresh Hot leads yet. Create &amp; run a Campaign (works immediately on OpenStreetMap!) or add a lead manually.</div>';
+    : '<div class="empty-state">No fresh Hot leads yet. Create &amp; run a Campaign or add a business manually.</div>';
+}
+
+// ==================== VIEW 2: ALL LEADS & PRESET CHIPS ====================
+function resetLeadFilters() {
+  document.getElementById('filterSearch').value = '';
+  document.getElementById('filterStage').value = 'all';
+  document.getElementById('filterTier').value = 'all';
+  document.getElementById('filterNiche').value = 'all';
+  document.getElementById('filterMaps').value = 'all';
+  document.getElementById('filterGeo').value = 'all';
+  document.getElementById('filterStatus').value = 'all';
+  document.getElementById('filterManualCheck').checked = false;
+  syncFilterChips();
+}
+
+function getLeadFilterState() {
+  return {
+    q: document.getElementById('filterSearch').value.trim(),
+    stage: document.getElementById('filterStage').value,
+    tier: document.getElementById('filterTier').value,
+    niche: document.getElementById('filterNiche').value,
+    maps: document.getElementById('filterMaps').value,
+    geo: document.getElementById('filterGeo').value,
+    status: document.getElementById('filterStatus').value,
+    manual: document.getElementById('filterManualCheck').checked,
+  };
+}
+
+function syncFilterChips() {
+  const f = getLeadFilterState();
+  const activeCount = [
+    f.stage !== 'all',
+    f.tier !== 'all',
+    f.niche !== 'all',
+    f.maps !== 'all',
+    f.geo !== 'all',
+    f.status !== 'all',
+    f.manual,
+  ].filter(Boolean).length;
+  const hasAny = activeCount > 0 || Boolean(f.q);
+
+  const badge = document.getElementById('activeFilterCount');
+  if (badge) {
+    badge.textContent = String(activeCount);
+    badge.style.display = activeCount > 0 ? 'inline-flex' : 'none';
+  }
+  const clearBtn = document.getElementById('btnClearFilters');
+  if (clearBtn) clearBtn.style.display = hasAny ? 'inline-flex' : 'none';
+
+  document.querySelectorAll('#quickFilterChips .chip[data-preset]').forEach((chip) => {
+    const p = chip.dataset.preset;
+    let on = false;
+    if (p === 'all') on = !hasAny;
+    else if (p === 'rated_no_site') on = f.maps === 'rated_no_site' && f.status === 'not_closed';
+    else if (p === 'rated') on = f.maps === 'rated';
+    else if (p === 'not_closed') on = f.status === 'not_closed';
+    else if (p === 'exact_pin') on = f.geo === 'ok';
+    else if (p === 'hot') on = f.tier === 'Hot';
+    else if (p === 'manual_check') on = f.manual;
+    chip.classList.toggle('active', on);
+  });
+}
+
+function applyFilterPreset(preset) {
+  const f = getLeadFilterState();
+  if (preset === 'all') {
+    resetLeadFilters();
+  } else if (preset === 'rated_no_site') {
+    const already = f.maps === 'rated_no_site' && f.status === 'not_closed';
+    document.getElementById('filterMaps').value = already ? 'all' : 'rated_no_site';
+    document.getElementById('filterStatus').value = already ? 'all' : 'not_closed';
+  } else if (preset === 'rated') {
+    document.getElementById('filterMaps').value = f.maps === 'rated' ? 'all' : 'rated';
+  } else if (preset === 'not_closed') {
+    document.getElementById('filterStatus').value = f.status === 'not_closed' ? 'all' : 'not_closed';
+  } else if (preset === 'exact_pin') {
+    document.getElementById('filterGeo').value = f.geo === 'ok' ? 'all' : 'ok';
+  } else if (preset === 'hot') {
+    document.getElementById('filterTier').value = f.tier === 'Hot' ? 'all' : 'Hot';
+  } else if (preset === 'manual_check') {
+    document.getElementById('filterManualCheck').checked = !f.manual;
+  }
+  syncFilterChips();
+  loadLeads().catch((e) => toast(e.message, 4000, 'error'));
 }
 
 async function loadLeads() {
+  syncFilterChips();
+  const f = getLeadFilterState();
   const params = new URLSearchParams();
-  const q = document.getElementById('filterSearch').value.trim();
-  const stage = document.getElementById('filterStage').value;
-  const tier = document.getElementById('filterTier').value;
-  const niche = document.getElementById('filterNiche').value;
-  const manual = document.getElementById('filterManualCheck').checked;
-  const maps = document.getElementById('filterMaps').value;
-  const geo = document.getElementById('filterGeo').value;
-  const status = document.getElementById('filterStatus').value;
-  if (q) params.set('q', q);
-  if (stage !== 'all') params.set('stage', stage);
-  if (tier !== 'all') params.set('tier', tier);
-  if (niche !== 'all') params.set('niche', niche);
-  if (manual) params.set('manual_check', '1');
-  if (maps !== 'all') params.set('maps', maps);
-  if (geo !== 'all') params.set('geo', geo);
-  if (status !== 'all') params.set('status', status);
+  if (f.q) params.set('q', f.q);
+  if (f.stage !== 'all') params.set('stage', f.stage);
+  if (f.tier !== 'all') params.set('tier', f.tier);
+  if (f.niche !== 'all') params.set('niche', f.niche);
+  if (f.manual) params.set('manual_check', '1');
+  if (f.maps !== 'all') params.set('maps', f.maps);
+  if (f.geo !== 'all') params.set('geo', f.geo);
+  if (f.status !== 'all') params.set('status', f.status);
 
   document.getElementById('btnExportCsv').href = `/api/leads/export.csv?${params.toString()}`;
   const { leads } = await api(`/api/leads?${params.toString()}`);
 
+  const countEl = document.getElementById('leadsResultCount');
+  if (countEl) {
+    countEl.textContent = `Showing ${leads.length} lead${leads.length === 1 ? '' : 's'}`;
+  }
+
   const tbody = document.getElementById('leadsTableBody');
   if (!leads.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No leads match your filters.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No leads match your current filters.</td></tr>';
     return;
   }
 
   tbody.innerHTML = leads
     .map((l) => {
-      const contacts = [
-        l.phone_display ? `${l.phone_display}${l.phone_is_mobile ? ' (WA)' : ''}` : null,
-        l.email,
-        l.facebook_url ? 'Facebook' : null,
+      const waHref = safeHref(l.wa_me_url);
+      const emailHref = l.email ? `mailto:${encodeURIComponent(l.email)}` : null;
+      const mapsHref = safeHref(l.google_maps_url);
+      const fbHref = safeHref(l.facebook_url);
+      const webHref = safeHref(l.website_url);
+      const contactPills = [
+        waHref ? `<a class="btn btn-wa btn-xs" href="${esc(waHref)}" target="_blank" rel="noopener" title="${esc(l.phone_display || 'WhatsApp')}">${icon('whatsapp')}<span>WA</span></a>` : '',
+        !waHref && l.phone_display ? `<span class="badge badge-stage" title="Phone">${icon('phone')}${esc(l.phone_display)}</span>` : '',
+        emailHref ? `<a class="btn btn-secondary btn-xs" href="${esc(emailHref)}" title="${esc(l.email)}">${icon('mail')}<span>Email</span></a>` : '',
+        mapsHref ? `<a class="btn btn-secondary btn-xs" href="${esc(mapsHref)}" target="_blank" rel="noopener" title="Google Maps">${icon('mapPin')}<span>Maps</span></a>` : '',
+        fbHref ? `<a class="btn btn-fb btn-xs" href="${esc(fbHref)}" target="_blank" rel="noopener" title="Facebook">FB</a>` : '',
       ]
         .filter(Boolean)
-        .join(' · ');
+        .join('');
+
+      const seqActive = Boolean(
+        l.stage === 'Contacted' && l.email_sequence_enabled && !l.do_not_contact && Number(l.followup_count || 0) < 2
+      );
+
       return `
-        <tr>
+        <tr data-lead-id="${l.id}">
           <td>
-            <strong>${esc(l.name)}</strong>
-            <div class="muted small">${esc(l.niche)} · ${esc(l.city || 'PH')}${l.rating ? ` · ★${Number(l.rating).toFixed(1)} (${l.review_count || 0})` : ''}</div>
+            <div class="score-cell">
+              ${scoreRingHtml(l.score, l.tier, 'sm')}
+              <div>
+                <span class="badge badge-${esc(l.tier)}">${esc(l.tier)}</span>
+                ${l.needs_manual_check ? '<div style="margin-top:4px;"><span class="badge badge-check">Manual</span></div>' : ''}
+              </div>
+            </div>
           </td>
           <td>
-            <span class="badge badge-${esc(l.tier)}">${esc(l.tier)} ${esc(l.score)}</span>
-            ${l.needs_manual_check ? '<div><span class="badge badge-check">Manual Check</span></div>' : ''}
+            <div style="font-weight:700;">${esc(l.name)}</div>
+            <div class="muted xs" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:3px;">
+              <span>${esc(l.niche)} · ${esc(l.city || 'PH')} · ${esc(formatRatingSummary(l))}</span>
+              ${geoBadge(l)}
+            </div>
           </td>
           <td>
-            <div>${esc(l.website_status)}</div>
-            <div class="muted small">${esc(l.website_url || 'No website')}</div>
-            <div class="muted small">${
-              l.rating != null || l.review_count != null
-                ? `★${Number(l.rating || 0).toFixed(1)} · ${Number(l.review_count || 0)} reviews`
-                : 'No Maps rating'
-            }${geoBadge(l)}</div>
+            <span class="badge ${l.website_status === 'missing' || l.website_status === 'social_only' ? 'badge-Hot' : 'badge-stage'}">${esc(l.website_status)}</span>
+            <div class="muted xs" style="margin-top:4px;">
+              ${webHref ? `<a href="${esc(webHref)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">${esc(shortHost(webHref))}</a>` : 'No website listed'}
+            </div>
           </td>
-          <td class="small">${esc(contacts || 'None yet')}</td>
-          <td><span class="badge badge-stage">${esc(l.stage)}</span></td>
-          <td><button class="btn btn-secondary btn-sm" data-action="open-lead" data-id="${l.id}">Inspect</button></td>
+          <td>
+            <div class="contact-pills">${contactPills || '<span class="muted xs">None yet</span>'}</div>
+          </td>
+          <td>
+            <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+              <span class="badge badge-stage">${esc(l.stage)}</span>
+              ${seqActive ? '<span class="badge badge-seq">Auto Seq</span>' : ''}
+              ${l.do_not_contact ? '<span class="badge badge-optout">Opted Out</span>' : ''}
+            </div>
+          </td>
+          <td>
+            <button class="btn btn-secondary btn-sm" data-action="open-lead" data-id="${l.id}">Inspect</button>
+          </td>
         </tr>
       `;
     })
     .join('');
 }
 
+// ==================== 4-TAB FLOATING LEAD DRAWER ====================
+function setDrawerTab(tabName) {
+  state.drawerTab = tabName;
+  document.querySelectorAll('#drawerBody [data-drawer-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.drawerTab === tabName);
+  });
+  document.querySelectorAll('#drawerBody [data-drawer-panel]').forEach((panel) => {
+    panel.classList.toggle('active', panel.dataset.drawerPanel === tabName);
+  });
+}
+
 async function openLeadDrawer(id) {
   const { lead } = await api(`/api/leads/${id}`);
+  if (String(state.drawerLeadId) !== String(lead.id)) {
+    state.drawerLeadId = lead.id;
+    state.drawerTab = 'audit';
+  }
   state.currentLead = lead;
   renderLeadDrawer(lead);
   document.getElementById('leadDrawerBackdrop').classList.add('open');
 }
 
 function renderLeadDrawer(lead) {
+  document.getElementById('drawerScoreRing').innerHTML = scoreRingHtml(lead.score, lead.tier, 'lg');
   document.getElementById('drawerTitle').textContent = lead.name;
-  document.getElementById('drawerSub').textContent = `${lead.niche} · ${lead.city || 'PH'} · ${lead.address || ''}`;
+  document.getElementById('drawerSub').textContent = [
+    lead.niche,
+    lead.city || 'PH',
+    formatRatingSummary(lead),
+    lead.address || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const drafts = lead.outreach_drafts || {};
   const waHref = lead.wa_me_url
@@ -297,15 +545,16 @@ function renderLeadDrawer(lead) {
   const stages = ['New', 'Contacted', 'Replied', 'Call Booked', 'Won', 'Lost', 'Skip'];
   const findingsHtml = (lead.audit_findings || []).length
     ? lead.audit_findings
-        .map(
-          (f) => `<li><span>${esc(f.label)}</span><strong>${f.points >= 0 ? '+' : ''}${esc(f.points)}</strong></li>`
-        )
+        .map((f) => `<li><span>${esc(f.label)}</span><strong>${f.points >= 0 ? '+' : ''}${esc(f.points)}</strong></li>`)
         .join('')
     : '<li class="muted">No audit gaps flagged.</li>';
 
   const activitiesHtml = (lead.activities || []).length
     ? lead.activities
-        .map((a) => `<li><strong>${esc(a.type)}</strong> — ${esc(a.summary)} <span class="muted">(${esc(a.created_at.slice(0, 16).replace('T', ' '))})</span></li>`)
+        .map(
+          (a) =>
+            `<li><strong>${esc(a.type)}</strong> — ${esc(a.summary)} <span class="muted">(${esc(a.created_at.slice(0, 16).replace('T', ' '))})</span></li>`
+        )
         .join('')
     : '<li class="muted">No activity yet.</li>';
 
@@ -324,73 +573,71 @@ function renderLeadDrawer(lead) {
     lead.stage === 'Contacted' && lead.email_sequence_enabled && !lead.do_not_contact && Number(lead.followup_count || 0) < 2
   );
 
+  const activeTab = state.drawerTab || 'audit';
+
+  const alertItems = [];
+  if (lead.needs_manual_check) {
+    alertItems.push(
+      `<div class="alert-banner">${icon('alertTriangle')}<span>Manual check needed: this site blocked automated inspection (WAF/403). Glance at their live site before messaging — pitches will not claim it is down.</span></div>`
+    );
+  }
+  if (lead.geo_accuracy === 'bad' || lead.geo_accuracy === 'rough') {
+    alertItems.push(
+      `<div class="alert-banner ${lead.geo_accuracy === 'bad' ? 'alert-banner-danger' : 'alert-banner-warn'}">${icon('mapPin')}<span>Map data is ${esc(lead.geo_accuracy)} — ${esc(lead.geo_accuracy_reason || 'pin or address is incomplete')}. Verify the pin in Google Maps before a visit or mailer.</span></div>`
+    );
+  }
+  if (isClosedLead(lead)) {
+    alertItems.push(
+      `<div class="alert-banner alert-banner-danger">${icon('ban')}<span>${lead.business_state === 'permanently_closed' ? 'Google Maps marks this store permanently closed.' : 'Google Maps marks this store temporarily closed.'} Do not send outreach until the listing shows it operating again.</span></div>`
+    );
+  }
+
   document.getElementById('drawerBody').innerHTML = `
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <span class="badge badge-${esc(lead.tier)}">${esc(lead.tier)} · Score ${esc(lead.score)}/100</span>
-      <select id="drawerStageSelect">
+    <div class="drawer-quickbar">
+      <select id="drawerStageSelect" aria-label="Lead stage">
         ${stages.map((s) => `<option value="${s}" ${lead.stage === s ? 'selected' : ''}>${s}</option>`).join('')}
       </select>
       ${seqActive ? '<span class="badge badge-seq">Auto Follow-Up Active</span>' : ''}
       ${lead.do_not_contact ? '<span class="badge badge-optout">Opted Out / Do Not Contact</span>' : ''}
-      <button class="btn btn-secondary btn-sm" id="btnReauditLead">Re-Audit Site</button>
-      ${webHref ? `<a class="btn btn-secondary btn-sm" href="${esc(webHref)}" target="_blank" rel="noopener">Visit Site</a>` : ''}
-      ${mapsHref ? `<a class="btn btn-secondary btn-sm" href="${esc(mapsHref)}" target="_blank" rel="noopener">Google Maps</a>` : ''}
-      ${!lead.do_not_contact ? '<button class="btn btn-danger btn-sm" id="btnMarkOptOut">Mark Opt-Out</button>' : ''}
+      <button class="btn btn-secondary btn-sm" id="btnReauditLead">${icon('refresh')}<span>Re-Audit</span></button>
+      ${webHref ? `<a class="btn btn-secondary btn-sm" href="${esc(webHref)}" target="_blank" rel="noopener">${icon('globe')}<span>Site</span></a>` : ''}
+      ${mapsHref ? `<a class="btn btn-secondary btn-sm" href="${esc(mapsHref)}" target="_blank" rel="noopener">${icon('mapPin')}<span>Maps</span></a>` : ''}
+      ${waHref ? `<a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">${icon('whatsapp')}<span>WhatsApp</span></a>` : ''}
+      ${!lead.do_not_contact ? `<button class="btn btn-danger btn-sm" id="btnMarkOptOut">${icon('ban')}<span>Opt-Out</span></button>` : ''}
     </div>
 
-    ${
-      lead.needs_manual_check
-        ? '<div class="alert-banner">Manual check needed: this site blocked automated inspection (WAF/403). Glance at their live site before messaging — pitches will not claim it is down.</div>'
-        : ''
-    }
+    ${alertItems.length ? `<div class="drawer-alerts">${alertItems.join('')}</div>` : ''}
 
-    ${
-      lead.geo_accuracy === 'bad' || lead.geo_accuracy === 'rough'
-        ? `<div class="alert-banner">Map data is ${esc(lead.geo_accuracy)} — ${esc(lead.geo_accuracy_reason || 'pin or address is incomplete')}. Verify the pin in Google Maps before a visit or a mailer.</div>`
-        : ''
-    }
-
-    ${
-      isClosedLead(lead)
-        ? `<div class="alert-banner">${lead.business_state === 'permanently_closed' ? 'Google Maps marks this store permanently closed.' : 'Google Maps marks this store temporarily closed.'} Do not send outreach until the listing shows it operating again.</div>`
-        : ''
-    }
-
-    <div class="drawer-section">
-      <div class="outreach-head">
-        <h3>Website Audit &amp; AI Analysis (${esc(lead.website_status)})</h3>
-        <button class="btn btn-secondary btn-sm" id="btnAnalyzeSite">${ai ? 'Re-Run AI Critique' : 'Run AI Site Critique'}</button>
-      </div>
-      <ul class="finding-list">${findingsHtml}</ul>
-      ${
-        ai
-          ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:13px;">
-               <div><strong>AI Critique (${esc(ai.source)}):</strong> ${esc(ai.design_assessment)}</div>
-               <div style="margin-top:6px;"><strong>Missing Features:</strong></div>
-               <ul class="bullet-list">${(ai.missing_features || []).map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
-               <div style="margin-top:6px;"><strong>Sales Angle:</strong> ${esc(ai.sales_opportunity)}</div>
-             </div>`
-          : ''
-      }
+    <div class="drawer-tabs" role="tablist">
+      <button type="button" class="drawer-tab ${activeTab === 'audit' ? 'active' : ''}" data-drawer-tab="audit">${icon('sparkles')}<span>1. Audit &amp; AI</span></button>
+      <button type="button" class="drawer-tab ${activeTab === 'outreach' ? 'active' : ''}" data-drawer-tab="outreach">${icon('send')}<span>2. Outreach &amp; Mockup</span></button>
+      <button type="button" class="drawer-tab ${activeTab === 'closing' ? 'active' : ''}" data-drawer-tab="closing">${icon('calendar')}<span>3. Book &amp; ₱ Quote</span></button>
+      <button type="button" class="drawer-tab ${activeTab === 'history' ? 'active' : ''}" data-drawer-tab="history">${icon('fileText')}<span>4. Notes &amp; History</span></button>
     </div>
 
-    <div class="drawer-section">
-      <h3>One-Click Outreach &amp; Direct Email Send</h3>
-      <div class="lead-actions" style="margin-bottom:12px;">
+    <!-- TAB 1: AUDIT & AI -->
+    <div class="drawer-tab-panel ${activeTab === 'audit' ? 'active' : ''}" data-drawer-panel="audit">
+      <div class="drawer-section">
+        <div class="outreach-head">
+          <h3>Website Audit &amp; AI Critique (${esc(lead.website_status)})</h3>
+          <button class="btn btn-secondary btn-sm" id="btnAnalyzeSite">${icon('sparkles')}<span>${ai ? 'Re-Run AI Critique' : 'Run AI Site Critique'}</span></button>
+        </div>
+        <ul class="finding-list">${findingsHtml}</ul>
         ${
-          canDirectEmail
-            ? `<button class="btn btn-primary btn-sm" id="btnSendDirectEmail">${lead.email_sequence_enabled ? 'Send Next Follow-Up Now' : 'Send Email &amp; Start Follow-Ups'}</button>`
+          ai
+            ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);font-size:13px;">
+                 <div><strong>AI Critique (${esc(ai.source)}):</strong> ${esc(ai.design_assessment)}</div>
+                 <div style="margin-top:8px;"><strong>Missing Features:</strong></div>
+                 <ul class="bullet-list">${(ai.missing_features || []).map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+                 <div style="margin-top:8px;"><strong>Sales Angle:</strong> ${esc(ai.sales_opportunity)}</div>
+               </div>`
             : ''
         }
-        ${waHref ? `<a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">Open WhatsApp (${esc(lead.phone_display)})</a>` : ''}
-        ${lead.phone_display && !waHref ? `<button class="btn btn-secondary btn-sm" id="btnCopyPhone">Copy Landline (${esc(lead.phone_display)})</button>` : ''}
-        ${emailHref ? `<a class="btn btn-secondary btn-sm" href="${esc(emailHref)}">Open Mail App (${esc(lead.email)})</a>` : ''}
-        ${fbHref ? `<button class="btn btn-fb btn-sm" id="btnOpenFbCopy">Open Facebook + Copy DM</button>` : ''}
-        ${!waHref && !emailHref && !fbHref && !lead.phone_display ? '<span class="muted small">No contact links extracted yet — add phone, email, or FB link below.</span>' : ''}
       </div>
-      <details>
-        <summary class="small" style="cursor:pointer;font-weight:600;color:var(--primary);">Edit Contact Info &amp; Website</summary>
-        <form id="drawerContactsForm" class="stack-form" style="margin-top:10px;">
+
+      <div class="drawer-section">
+        <h3>Edit Contact Info &amp; Website</h3>
+        <form id="drawerContactsForm" class="stack-form">
           <div class="form-row">
             <label><span>Phone / Mobile</span><input name="phone_raw" value="${esc(lead.phone_raw || '')}" placeholder="0917 123 4567" /></label>
             <label><span>Email</span><input name="email" type="email" value="${esc(lead.email || '')}" placeholder="hello@biz.ph" /></label>
@@ -402,111 +649,146 @@ function renderLeadDrawer(lead) {
           <div class="form-row">
             <label><span>Instagram URL</span><input name="instagram_url" value="${esc(lead.instagram_url || '')}" placeholder="https://instagram.com/..." /></label>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <button type="submit" class="btn btn-secondary btn-sm">Save Contacts</button>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary btn-sm">Save Contacts</button>
             <label class="checkbox-inline small"><input type="checkbox" name="reaudit_after" checked /><span>Re-audit &amp; re-score after saving</span></label>
           </div>
         </form>
-      </details>
+      </div>
     </div>
 
-    <div class="drawer-section">
-      <div class="outreach-head">
-        <h3>Tailored Outreach Pitch ${drafts.source ? `<span class="badge badge-stage">${esc(drafts.source)} · ${esc(drafts.language)}</span>` : ''}</h3>
-        <div style="display:flex;gap:6px;">
-          <select id="pitchLangSelect">
-            <option value="english" ${(drafts.language || state.settings?.default_language) === 'english' ? 'selected' : ''}>English</option>
-            <option value="taglish" ${(drafts.language || state.settings?.default_language) === 'taglish' ? 'selected' : ''}>Taglish</option>
-          </select>
-          <button class="btn btn-primary btn-sm" id="btnGeneratePitch">Generate Pitch</button>
+    <!-- TAB 2: OUTREACH & MOCKUP -->
+    <div class="drawer-tab-panel ${activeTab === 'outreach' ? 'active' : ''}" data-drawer-panel="outreach">
+      <div class="drawer-section">
+        <h3>Direct Send &amp; Quick Channels</h3>
+        <div class="lead-actions">
+          ${
+            canDirectEmail
+              ? `<button class="btn btn-accent btn-sm" id="btnSendDirectEmail">${icon('send')}<span>${lead.email_sequence_enabled ? 'Send Next Follow-Up Now' : 'Send Email &amp; Start Follow-Ups'}</span></button>`
+              : ''
+          }
+          ${waHref ? `<a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">${icon('whatsapp')}<span>WhatsApp (${esc(lead.phone_display)})</span></a>` : ''}
+          ${lead.phone_display && !waHref ? `<button class="btn btn-secondary btn-sm" id="btnCopyPhone">${icon('copy')}<span>Copy Landline (${esc(lead.phone_display)})</span></button>` : ''}
+          ${emailHref ? `<a class="btn btn-secondary btn-sm" href="${esc(emailHref)}">${icon('mail')}<span>Open Mail App</span></a>` : ''}
+          ${fbHref ? `<button class="btn btn-fb btn-sm" id="btnOpenFbCopy">Open Facebook + Copy DM</button>` : ''}
+          ${!waHref && !emailHref && !fbHref && !lead.phone_display ? '<span class="muted small">No contact links yet — add phone, email, or Facebook on Tab 1.</span>' : ''}
         </div>
       </div>
 
-      <div class="outreach-block">
-        <div class="outreach-head"><strong class="small">Facebook / IG DM</strong><button class="btn btn-secondary btn-sm" id="btnCopyDm">Copy DM</button></div>
-        <textarea id="txtDm" rows="3" placeholder="Click Generate Pitch to draft...">${esc(drafts.dm || '')}</textarea>
-
-        <div class="outreach-head"><strong class="small">WhatsApp / SMS</strong><button class="btn btn-secondary btn-sm" id="btnCopyWa">Copy WhatsApp</button></div>
-        <textarea id="txtWa" rows="4" placeholder="Click Generate Pitch to draft...">${esc(drafts.whatsapp || '')}</textarea>
-
-        <div class="outreach-head"><strong class="small">Email Subject &amp; Body (Step 1)</strong><button class="btn btn-secondary btn-sm" id="btnCopyEmail">Copy Email</button></div>
-        <input id="txtEmailSub" value="${esc(drafts.email_subject || '')}" placeholder="Email subject" />
-        <textarea id="txtEmailBody" rows="6" placeholder="Click Generate Pitch to draft...">${esc(drafts.email_body || '')}</textarea>
-
-        <details>
-          <summary class="small" style="cursor:pointer;font-weight:600;color:var(--primary);">Automated Day-3 &amp; Day-7 Follow-Up Emails</summary>
-          <div class="outreach-block">
-            <strong class="small">Day-3 Follow-Up</strong>
-            <textarea id="txtFu1" rows="4" placeholder="Generated automatically...">${esc(drafts.followup_1_body || '')}</textarea>
-            <strong class="small">Day-7 Final Check-In</strong>
-            <textarea id="txtFu2" rows="4" placeholder="Generated automatically...">${esc(drafts.followup_2_body || '')}</textarea>
+      <div class="drawer-section">
+        <div class="outreach-head">
+          <h3>Tailored Outreach Pitch ${drafts.source ? `<span class="badge badge-stage">${esc(drafts.source)} · ${esc(drafts.language)}</span>` : ''}</h3>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="pitchLangSelect">
+              <option value="english" ${(drafts.language || state.settings?.default_language) === 'english' ? 'selected' : ''}>English</option>
+              <option value="taglish" ${(drafts.language || state.settings?.default_language) === 'taglish' ? 'selected' : ''}>Taglish</option>
+            </select>
+            <button class="btn btn-primary btn-sm" id="btnGeneratePitch">Generate Pitch</button>
           </div>
-        </details>
+        </div>
 
-        <div><button class="btn btn-secondary btn-sm" id="btnSaveDrafts">Save Pitch Edits</button></div>
+        <div class="outreach-block">
+          <div class="outreach-head"><strong class="xs">Facebook / IG DM</strong><button class="btn btn-secondary btn-xs" id="btnCopyDm">${icon('copy')}<span>Copy</span></button></div>
+          <textarea id="txtDm" rows="3" placeholder="Click Generate Pitch to draft...">${esc(drafts.dm || '')}</textarea>
+
+          <div class="outreach-head"><strong class="xs">WhatsApp / SMS</strong><button class="btn btn-secondary btn-xs" id="btnCopyWa">${icon('copy')}<span>Copy</span></button></div>
+          <textarea id="txtWa" rows="4" placeholder="Click Generate Pitch to draft...">${esc(drafts.whatsapp || '')}</textarea>
+
+          <div class="outreach-head"><strong class="xs">Email Subject &amp; Body (Step 1)</strong><button class="btn btn-secondary btn-xs" id="btnCopyEmail">${icon('copy')}<span>Copy</span></button></div>
+          <input id="txtEmailSub" value="${esc(drafts.email_subject || '')}" placeholder="Email subject" />
+          <textarea id="txtEmailBody" rows="6" placeholder="Click Generate Pitch to draft...">${esc(drafts.email_body || '')}</textarea>
+
+          <details>
+            <summary class="small" style="cursor:pointer;font-weight:600;color:var(--accent);">Automated Day-3 &amp; Day-7 Follow-Up Emails</summary>
+            <div class="outreach-block">
+              <strong class="xs">Day-3 Follow-Up</strong>
+              <textarea id="txtFu1" rows="4" placeholder="Generated automatically...">${esc(drafts.followup_1_body || '')}</textarea>
+              <strong class="xs">Day-7 Final Check-In</strong>
+              <textarea id="txtFu2" rows="4" placeholder="Generated automatically...">${esc(drafts.followup_2_body || '')}</textarea>
+            </div>
+          </details>
+
+          <div><button class="btn btn-secondary btn-sm" id="btnSaveDrafts">Save Pitch Edits</button></div>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="outreach-head">
+          <div>
+            <h3 style="margin-bottom:2px;">1-Page Website Concept Mockup</h3>
+            <p class="muted xs">Export a crisp 2x PNG screenshot or standalone HTML preview to attach in Messenger/WhatsApp.</p>
+          </div>
+          <button class="btn btn-accent btn-sm" id="btnLaunchMockup">${lead.mockup_html ? 'Open Saved Preview' : 'Generate 1-Page Preview'}</button>
+        </div>
       </div>
     </div>
 
-    <div class="drawer-section">
-      <h3>1-Page Website Concept Mockup</h3>
-      <p class="muted small" style="margin-bottom:10px;">Generate a tailored 1-page preview with PNG screenshot export ready for Messenger or WhatsApp.</p>
-      <div class="lead-actions">
-        <button class="btn btn-primary btn-sm" id="btnLaunchMockup">${lead.mockup_html ? 'Open Saved Preview Mockup' : 'Generate 1-Page Preview Mockup'}</button>
+    <!-- TAB 3: BOOKING & PROPOSAL -->
+    <div class="drawer-tab-panel ${activeTab === 'closing' ? 'active' : ''}" data-drawer-panel="closing">
+      <div class="drawer-section">
+        <h3>Step 6 — Appointment Booking</h3>
+        <form id="drawerBookCallForm" class="stack-form">
+          <div class="form-row">
+            <label><span>Consultation Date &amp; Time</span><input type="datetime-local" name="consultationAt" value="${esc(consultLocalVal)}" required /></label>
+            <label><span>Meeting / Booking Link</span><input name="meetingLink" value="${esc(lead.meeting_link || state.settings?.booking_url || '')}" placeholder="https://meet.google.com/..." /></label>
+          </div>
+          <div class="lead-actions">
+            <button type="submit" class="btn btn-primary btn-sm">${icon('calendar')}<span>Save &amp; Book Call</span></button>
+            ${lead.consultation_at ? `<a class="btn btn-secondary btn-sm" href="/api/leads/${lead.id}/consultation.ics">${icon('download')}<span>Download .ics Invite</span></a>` : ''}
+          </div>
+        </form>
+      </div>
+
+      <div class="drawer-section">
+        <div class="outreach-head">
+          <h3>Step 7 — Call-Prep &amp; ₱ Proposal Brief</h3>
+          <button class="btn btn-primary btn-sm" id="btnGenerateProposal">${brief ? 'Regenerate Brief' : 'Generate Call-Prep &amp; Proposal'}</button>
+        </div>
+        ${
+          brief
+            ? `<div style="margin-top:10px;font-size:13px;">
+                 <div><strong>Recommended Package:</strong> ${esc(brief.recommended_package?.name)} · <strong>${esc(brief.recommended_package?.price_range_php)}</strong> (${esc(brief.recommended_package?.timeline)})</div>
+                 <div style="margin-top:8px;"><strong>Call Talking Points:</strong></div>
+                 <ul class="bullet-list">${(brief.talking_points || []).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+                 <div style="margin-top:8px;"><strong>Discovery Questions:</strong></div>
+                 <ul class="bullet-list">${(brief.discovery_questions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
+                 <div class="outreach-head" style="margin-top:10px;"><strong class="xs">Post-Call Proposal Summary</strong><button class="btn btn-secondary btn-xs" id="btnCopyProposal">${icon('copy')}<span>Copy Proposal</span></button></div>
+                 <div class="proposal-box">${esc(brief.proposal_message || '')}</div>
+               </div>`
+            : '<p class="muted small" style="margin-top:6px;">Generate a tailored consultation cheat sheet, PH package quote (₱), and post-call proposal message.</p>'
+        }
       </div>
     </div>
 
-    <div class="drawer-section">
-      <h3>Step 6 — Appointment Booking</h3>
-      <form id="drawerBookCallForm" class="stack-form">
-        <div class="form-row">
-          <label><span>Consultation Date &amp; Time</span><input type="datetime-local" name="consultationAt" value="${esc(consultLocalVal)}" required /></label>
-          <label><span>Meeting / Booking Link</span><input name="meetingLink" value="${esc(lead.meeting_link || state.settings?.booking_url || '')}" placeholder="https://meet.google.com/..." /></label>
+    <!-- TAB 4: NOTES & TIMELINE -->
+    <div class="drawer-tab-panel ${activeTab === 'history' ? 'active' : ''}" data-drawer-panel="history">
+      <div class="drawer-section">
+        <h3>Follow-Up Schedule</h3>
+        <div class="small muted" style="margin-bottom:10px;">
+          Next follow-up: <strong>${esc(lead.next_followup_at ? lead.next_followup_at.slice(0, 10) : 'None scheduled')}</strong> · Follow-ups logged: <strong>${esc(lead.followup_count || 0)}</strong>
         </div>
         <div class="lead-actions">
-          <button type="submit" class="btn btn-primary btn-sm">Save &amp; Book Call</button>
-          ${lead.consultation_at ? `<a class="btn btn-secondary btn-sm" href="/api/leads/${lead.id}/consultation.ics">Download .ics Invite</a>` : ''}
+          <button class="btn btn-accent btn-sm" id="btnDrawerLogFollowup">Log Follow-up</button>
+          <button class="btn btn-secondary btn-sm" id="btnDrawerSnooze">Snooze +3 Days</button>
+          <input type="date" id="drawerFollowupDate" value="${esc(lead.next_followup_at ? lead.next_followup_at.slice(0, 10) : '')}" aria-label="Next follow-up date" />
+          <button class="btn btn-secondary btn-sm" id="btnSaveFollowupDate">Set Date</button>
         </div>
-      </form>
-    </div>
+      </div>
 
-    <div class="drawer-section">
-      <div class="outreach-head">
-        <h3>Step 7 — Call-Prep &amp; ₱ Proposal Brief</h3>
-        <button class="btn btn-primary btn-sm" id="btnGenerateProposal">${brief ? 'Regenerate Brief' : 'Generate Call-Prep &amp; Proposal'}</button>
+      <div class="drawer-section">
+        <h3>Notes &amp; Activity Log</h3>
+        <div style="display:flex;gap:8px;margin-bottom:12px;">
+          <input id="txtNewNote" style="flex:1;" placeholder="Add a note (e.g., Owner replied, wants ₱15k quote)..." />
+          <button class="btn btn-primary btn-sm" id="btnAddNote">Add Note</button>
+        </div>
+        <ul class="activity-list">${activitiesHtml}</ul>
       </div>
-      ${
-        brief
-          ? `<div style="margin-top:8px;font-size:13px;">
-               <div><strong>Recommended Package:</strong> ${esc(brief.recommended_package?.name)} · <strong>${esc(brief.recommended_package?.price_range_php)}</strong> (${esc(brief.recommended_package?.timeline)})</div>
-               <div style="margin-top:6px;"><strong>Call Talking Points:</strong></div>
-               <ul class="bullet-list">${(brief.talking_points || []).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
-               <div style="margin-top:6px;"><strong>Discovery Questions:</strong></div>
-               <ul class="bullet-list">${(brief.discovery_questions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
-               <div class="outreach-head" style="margin-top:8px;"><strong class="small">Post-Call Proposal Summary</strong><button class="btn btn-secondary btn-sm" id="btnCopyProposal">Copy Proposal</button></div>
-               <div class="proposal-box">${esc(brief.proposal_message || '')}</div>
-             </div>`
-          : '<p class="muted small">Generate a tailored consultation cheat sheet, PH package quote (₱), and post-call proposal message.</p>'
-      }
-    </div>
-
-    <div class="drawer-section">
-      <h3>Follow-Up &amp; Notes</h3>
-      <div class="small muted" style="margin-bottom:8px;">
-        Next follow-up: <strong>${esc(lead.next_followup_at ? lead.next_followup_at.slice(0, 10) : 'None scheduled')}</strong> · Follow-ups logged: <strong>${esc(lead.followup_count || 0)}</strong>
-      </div>
-      <div class="lead-actions" style="margin-bottom:10px;">
-        <button class="btn btn-primary btn-sm" id="btnDrawerLogFollowup">Log Follow-up</button>
-        <button class="btn btn-secondary btn-sm" id="btnDrawerSnooze">Snooze +3 Days</button>
-        <input type="date" id="drawerFollowupDate" value="${esc(lead.next_followup_at ? lead.next_followup_at.slice(0, 10) : '')}" aria-label="Next follow-up date" />
-        <button class="btn btn-secondary btn-sm" id="btnSaveFollowupDate">Set Date</button>
-      </div>
-      <div style="display:flex;gap:8px;margin-bottom:10px;">
-        <input id="txtNewNote" style="flex:1;" placeholder="Add a note (e.g., Owner replied, wants ₱15k quote)..." />
-        <button class="btn btn-secondary btn-sm" id="btnAddNote">Add Note</button>
-      </div>
-      <ul class="activity-list">${activitiesHtml}</ul>
     </div>
   `;
+
+  document.querySelectorAll('#drawerBody [data-drawer-tab]').forEach((btn) => {
+    btn.onclick = () => setDrawerTab(btn.dataset.drawerTab);
+  });
 
   document.getElementById('drawerStageSelect').onchange = runSafe(async (e) => {
     const res = await api(`/api/leads/${lead.id}/stage`, {
@@ -515,7 +797,7 @@ function renderLeadDrawer(lead) {
     });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast(`Moved to ${e.target.value}`);
+    toast(`Moved to ${e.target.value}`, 2800, 'success');
     refreshActiveView();
   });
 
@@ -524,7 +806,7 @@ function renderLeadDrawer(lead) {
     const res = await api(`/api/leads/${lead.id}/audit`, { method: 'POST' });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast(`Updated score: ${res.lead.tier} (${res.lead.score})`);
+    toast(`Updated score: ${res.lead.tier} (${res.lead.score})`, 3000, 'success');
     refreshActiveView();
   });
 
@@ -536,7 +818,7 @@ function renderLeadDrawer(lead) {
       const res = await api(`/api/leads/${lead.id}/analyze`, { method: 'POST', body: JSON.stringify({}) });
       state.currentLead = res.lead;
       renderLeadDrawer(res.lead);
-      toast(`Website analysis ready (${res.analysis.source})`);
+      toast(`Website analysis ready (${res.analysis.source})`, 3000, 'success');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Re-Run AI Critique';
@@ -571,7 +853,7 @@ function renderLeadDrawer(lead) {
         });
         state.currentLead = res.lead;
         renderLeadDrawer(res.lead);
-        toast(`Sent ${label} to ${lead.email}`);
+        toast(`Sent ${label} to ${lead.email}`, 3500, 'success');
         refreshActiveView();
       } finally {
         btn.disabled = false;
@@ -591,7 +873,7 @@ function renderLeadDrawer(lead) {
     });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast('Consultation booked! Automated follow-ups stopped.');
+    toast('Consultation booked! Automated follow-ups stopped.', 3500, 'success');
     refreshActiveView();
   });
 
@@ -603,7 +885,7 @@ function renderLeadDrawer(lead) {
       const res = await api(`/api/leads/${lead.id}/proposal`, { method: 'POST', body: JSON.stringify({}) });
       state.currentLead = res.lead;
       renderLeadDrawer(res.lead);
-      toast(`Call-Prep & Proposal Brief ready (${res.brief.source})`);
+      toast(`Call-Prep & Proposal Brief ready (${res.brief.source})`, 3000, 'success');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Regenerate Brief';
@@ -633,7 +915,7 @@ function renderLeadDrawer(lead) {
     }
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast(reaudit ? `Contacts saved & re-scored (${res.lead.tier} ${res.lead.score})` : 'Contacts saved');
+    toast(reaudit ? `Contacts saved & re-scored (${res.lead.tier} ${res.lead.score})` : 'Contacts saved', 3000, 'success');
     refreshActiveView();
   });
 
@@ -656,9 +938,9 @@ function renderLeadDrawer(lead) {
       });
       state.currentLead = res.lead;
       renderLeadDrawer(res.lead);
-      toast(`Outreach drafted (${res.drafts.source})`);
+      toast(`Outreach drafted (${res.drafts.source})`, 3000, 'success');
     } catch (err) {
-      toast(err.message);
+      toast(err.message, 4000, 'error');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Generate Pitch';
@@ -690,7 +972,7 @@ function renderLeadDrawer(lead) {
     });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast('Pitch edits saved');
+    toast('Pitch edits saved', 2600, 'success');
   });
 
   document.getElementById('btnLaunchMockup').onclick = runSafe(() => openMockupModal(lead, { forceRegenerate: false }));
@@ -699,7 +981,7 @@ function renderLeadDrawer(lead) {
     const res = await api(`/api/leads/${lead.id}/followup`, { method: 'POST', body: JSON.stringify({}) });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast('Follow-up logged');
+    toast('Follow-up logged', 2600, 'success');
     refreshActiveView();
   });
 
@@ -720,7 +1002,7 @@ function renderLeadDrawer(lead) {
     });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast(dateStr ? `Follow-up date set to ${dateStr}` : 'Follow-up date cleared');
+    toast(dateStr ? `Follow-up date set to ${dateStr}` : 'Follow-up date cleared', 2800, 'success');
     refreshActiveView();
   });
 
@@ -730,10 +1012,11 @@ function renderLeadDrawer(lead) {
     const res = await api(`/api/leads/${lead.id}/notes`, { method: 'POST', body: JSON.stringify({ note }) });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
-    toast('Note saved');
+    toast('Note saved', 2400, 'success');
   });
 }
 
+// ==================== MOCKUP MODAL ====================
 function slugMockupFileName(name) {
   const base = String(name || 'preview')
     .toLowerCase()
@@ -784,6 +1067,7 @@ async function openMockupModal(leadOrId, { forceRegenerate = false } = {}) {
   document.getElementById('mockupModalBackdrop').classList.add('open');
 }
 
+// ==================== VIEW 3: CAMPAIGNS ====================
 function startEditCampaign(campaign) {
   const form = document.getElementById('campaignForm');
   document.getElementById('campaignEditId').value = String(campaign.id);
@@ -796,6 +1080,7 @@ function startEditCampaign(campaign) {
   form.elements.namedItem('provider').value = campaign.provider;
   form.elements.namedItem('min_rating').value = campaign.min_rating;
   form.elements.namedItem('min_reviews').value = campaign.min_reviews;
+  form.elements.namedItem('rated_only').checked = Boolean(campaign.rated_only);
   form.elements.namedItem('max_results_per_run').value = campaign.max_results_per_run;
   form.elements.namedItem('max_api_calls_per_run').value = campaign.max_api_calls_per_run;
   form.elements.namedItem('schedule_enabled').checked = Boolean(campaign.schedule_enabled);
@@ -818,20 +1103,30 @@ async function loadCampaigns() {
 
   listEl.innerHTML = campaigns.length
     ? campaigns
-        .map(
-          (c) => `
+        .map((c) => {
+          const totalLocs = Math.max(1, c.locations.length);
+          const doneLocs = c.status === 'exhausted' ? totalLocs : Math.min(c.location_index, totalLocs);
+          const pct = Math.min(100, Math.round((doneLocs / totalLocs) * 100));
+          return `
       <div class="lead-card">
-        <div>
+        <div style="flex:1;min-width:220px;">
           <div class="lead-title">
             <span>${esc(c.name)}</span>
             <span class="badge badge-${esc(c.status)}">${esc(c.status)}</span>
             <span class="badge badge-stage">${esc(c.provider)}</span>
+            ${c.rated_only ? '<span class="badge badge-accent">★ Rated Only</span>' : ''}
+            ${c.min_rating > 0 ? `<span class="badge badge-stage">★ ${esc(c.min_rating)}+</span>` : ''}
+            ${c.min_reviews > 0 ? `<span class="badge badge-stage">${esc(c.min_reviews)}+ rev</span>` : ''}
           </div>
           <div class="lead-meta">
             Niche: ${esc(c.niche)} · Areas (${c.locations.length}): ${esc(c.locations.join(', '))}
           </div>
-          <div class="lead-meta">
-            Progress: area ${Math.min(c.location_index + 1, c.locations.length)}/${c.locations.length} · Scheduled: ${c.schedule_enabled ? 'Yes' : 'No'}
+          <div class="campaign-progress">
+            <div class="xs muted" style="display:flex;justify-content:space-between;">
+              <span>Areas covered: ${doneLocs}/${totalLocs}</span>
+              <span>Scheduled: ${c.schedule_enabled ? 'Yes' : 'No'}</span>
+            </div>
+            <div class="campaign-progress-track"><div class="campaign-progress-fill" style="width:${pct}%"></div></div>
           </div>
           ${c.status === 'exhausted' ? '<div class="lead-finding">All areas covered — click Edit to add more cities or Reset to re-scan.</div>' : ''}
         </div>
@@ -842,8 +1137,8 @@ async function loadCampaigns() {
           <button class="btn btn-secondary btn-sm" data-action="reset-campaign" data-id="${c.id}">Reset</button>
           <button class="btn btn-danger btn-sm" data-action="delete-campaign" data-id="${c.id}">Delete</button>
         </div>
-      </div>`
-        )
+      </div>`;
+        })
         .join('')
     : '<div class="empty-state">No campaigns yet. Create one on the left — e.g. Dental Clinics in Makati, BGC, Quezon City.</div>';
 
@@ -852,29 +1147,30 @@ async function loadCampaigns() {
         .map(
           (r) => `
       <tr>
-        <td>${esc(r.campaign_name || `#${r.campaign_id}`)}</td>
+        <td><strong>${esc(r.campaign_name || `#${r.campaign_id}`)}</strong></td>
         <td>${esc(r.provider)}</td>
         <td>
-          <span class="badge badge-stage">${esc(r.status)}</span>
-          ${r.error_message ? `<div class="small" style="color:#b91c1c;margin-top:4px;max-width:260px;">${esc(r.error_message)}</div>` : ''}
+          <span class="badge ${r.status === 'error' ? 'badge-optout' : 'badge-stage'}">${esc(r.status)}</span>
+          ${r.error_message ? `<div class="xs" style="color:var(--danger-fg);margin-top:4px;max-width:280px;">${esc(r.error_message)}</div>` : ''}
         </td>
         <td>${esc(r.added_count)}</td>
         <td>${esc(r.enriched_count)}</td>
         <td>${esc(r.skipped_count)}</td>
         <td><strong>${esc(r.hot_count)}</strong></td>
         <td>${esc(r.api_calls_used)}</td>
-        <td class="small muted">${esc((r.finished_at || '').slice(0, 16).replace('T', ' '))}</td>
+        <td class="xs muted">${esc((r.finished_at || '').slice(0, 16).replace('T', ' '))}</td>
       </tr>`
         )
         .join('')
     : '<tr><td colspan="9" class="empty-state">No campaign runs recorded yet.</td></tr>';
 }
 
+// ==================== VIEW 5: SETTINGS ====================
 async function loadSettings() {
   const { settings, quotas } = await api('/api/settings');
   state.settings = settings;
   state.quotas = quotas;
-  renderSidebarQuota(quotas);
+  renderTopbarStatus(quotas, state.mail, state.metrics);
 
   const form = document.getElementById('settingsForm');
   for (const [key, value] of Object.entries(settings)) {
@@ -905,7 +1201,7 @@ async function loadSettings() {
     const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
     return `
       <div class="quota-bar-item">
-        <div class="label-row"><strong>${esc(label)}</strong><span>${used} / ${cap} calls (${pct}%)</span></div>
+        <div class="label-row"><strong>${esc(label)}</strong><span class="muted">${used} / ${cap} calls (${pct}%)</span></div>
         <div class="quota-track"><div class="quota-fill ${pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></div></div>
       </div>`;
   };
@@ -915,18 +1211,39 @@ async function loadSettings() {
 }
 
 function refreshActiveView() {
-  if (state.view === 'queue') loadQueue();
-  if (state.view === 'leads') loadLeads();
-  if (state.view === 'campaigns') loadCampaigns();
+  if (state.view === 'queue') loadQueue().catch(() => {});
+  if (state.view === 'leads') loadLeads().catch(() => {});
+  if (state.view === 'campaigns') loadCampaigns().catch(() => {});
 }
 
+// ==================== EVENT BINDINGS ====================
 function bindEvents() {
   document.getElementById('mainNav').addEventListener('click', (e) => {
     const btn = e.target.closest('.nav-item');
     if (btn) switchView(btn.dataset.view);
   });
 
+  document.getElementById('btnThemeToggle').onclick = () => toggleTheme();
+
+  document.getElementById('topbarQuotaPill').onclick = () => {
+    switchSettingsTab('keys');
+    switchView('settings');
+  };
+
+  document.getElementById('btnQuickSearch').onclick = () => {
+    if (state.view !== 'leads') switchView('leads');
+    const input = document.getElementById('filterSearch');
+    input.focus();
+    input.select();
+  };
+
+  document.getElementById('settingsTabs').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-settings-tab]');
+    if (tab) switchSettingsTab(tab.dataset.settingsTab);
+  });
+
   document.getElementById('btnGoCampaigns').onclick = () => switchView('campaigns');
+
   document.getElementById('btnRunFollowups').onclick = runSafe(async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -934,11 +1251,12 @@ function bindEvents() {
     try {
       const { summary } = await api('/api/followups/run', { method: 'POST', body: JSON.stringify({}) });
       if (summary.errors && summary.errors.length) {
-        toast(`Follow-up run (${summary.status}): ${summary.errors[0]}`, 6000);
+        toast(`Follow-up run (${summary.status}): ${summary.errors[0]}`, 6000, 'error');
       } else {
         toast(
           `Follow-ups (${summary.status}): ${summary.repliesDetected} replies, ${summary.optOutsDetected} opt-outs, ${summary.followupsSent + summary.initialsSent} sent (${summary.dailyUsed}/${summary.dailyCap})`,
-          5000
+          5000,
+          'success'
         );
       }
       await loadQueue();
@@ -958,19 +1276,76 @@ function bindEvents() {
       const smtpMsg = res.smtp.ok ? 'SMTP OK' : `SMTP FAIL (${res.smtp.error})`;
       const imapMsg = res.imap.ok ? 'IMAP OK' : `IMAP FAIL (${res.imap.error})`;
       outEl.textContent = `${smtpMsg} · ${imapMsg}`;
-      toast(`${smtpMsg} · ${imapMsg}`, 5000);
+      toast(`${smtpMsg} · ${imapMsg}`, 5000, res.smtp.ok && res.imap.ok ? 'success' : 'error');
     } finally {
       btn.disabled = false;
     }
   });
+
   document.getElementById('btnQuickManualCheck').onclick = () => {
+    resetLeadFilters();
     document.getElementById('filterManualCheck').checked = true;
     document.getElementById('filterStage').value = 'New';
+    syncFilterChips();
     switchView('leads');
   };
 
+  // Clickable Bento Queue cards
+  document.getElementById('queueMetrics').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-queue-jump]');
+    if (!card) return;
+    const target = card.dataset.queueJump;
+    if (target === 'rated_no_site') {
+      resetLeadFilters();
+      document.getElementById('filterMaps').value = 'rated_no_site';
+      document.getElementById('filterStatus').value = 'not_closed';
+      syncFilterChips();
+      switchView('leads');
+    } else if (target === 'calls') {
+      const panel = document.getElementById('consultationsPanel');
+      if (panel && panel.style.display !== 'none') {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        resetLeadFilters();
+        document.getElementById('filterStage').value = 'Call Booked';
+        syncFilterChips();
+        switchView('leads');
+      }
+    } else if (target === 'engaged') {
+      resetLeadFilters();
+      document.getElementById('filterStage').value = 'engaged';
+      syncFilterChips();
+      switchView('leads');
+    }
+  });
+
+  // Quick Filter Preset Chips & Advanced Filter Drawer
+  document.getElementById('quickFilterChips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip[data-preset]');
+    if (chip) applyFilterPreset(chip.dataset.preset);
+  });
+
+  document.getElementById('btnToggleMoreFilters').onclick = () => {
+    document.getElementById('advancedFilters').classList.toggle('open');
+  };
+
+  document.getElementById('btnClearFilters').onclick = () => {
+    resetLeadFilters();
+    loadLeads().catch((e) => toast(e.message, 4000, 'error'));
+  };
+
   ['filterSearch', 'filterStage', 'filterTier', 'filterNiche', 'filterMaps', 'filterGeo', 'filterStatus', 'filterManualCheck'].forEach((id) => {
-    document.getElementById(id).addEventListener(id === 'filterSearch' ? 'input' : 'change', loadLeads);
+    document.getElementById(id).addEventListener(id === 'filterSearch' ? 'input' : 'change', () => {
+      loadLeads().catch((e) => toast(e.message, 4000, 'error'));
+    });
+  });
+
+  // Click-anywhere table row to inspect lead (ignoring direct link/button/input clicks)
+  document.getElementById('leadsTableBody').addEventListener('click', (e) => {
+    if (e.target.closest('a, button, input, select, label')) return;
+    const row = e.target.closest('tr[data-lead-id]');
+    if (!row) return;
+    openLeadDrawer(row.dataset.leadId).catch((err) => toast(err.message, 4000, 'error'));
   });
 
   // Global delegated click actions for cards/tables
@@ -983,7 +1358,7 @@ function bindEvents() {
         await openLeadDrawer(id);
       } else if (action === 'log-followup') {
         await api(`/api/leads/${id}/followup`, { method: 'POST', body: JSON.stringify({}) });
-        toast('Follow-up logged');
+        toast('Follow-up logged', 2600, 'success');
         loadQueue();
       } else if (action === 'snooze') {
         await api(`/api/leads/${id}/snooze`, { method: 'POST', body: JSON.stringify({ days: 3 }) });
@@ -994,9 +1369,9 @@ function bindEvents() {
         btn.textContent = 'Running...';
         const { summary } = await api(`/api/campaigns/${id}/run`, { method: 'POST' });
         if (summary.errors && summary.errors.length) {
-          toast(`Run issue (${summary.status}): ${summary.errors[0]}`, 6000);
+          toast(`Run issue (${summary.status}): ${summary.errors[0]}`, 6000, 'error');
         } else {
-          toast(`Done (${summary.status}): +${summary.added} added, ${summary.enriched} enriched, ${summary.hotCount} Hot`);
+          toast(`Done (${summary.status}): +${summary.added} added, ${summary.enriched} enriched, ${summary.hotCount} Hot`, 4000, 'success');
         }
         loadCampaigns();
         loadSettings();
@@ -1007,7 +1382,7 @@ function bindEvents() {
         btn.disabled = true;
         btn.textContent = 'Drafting...';
         const res = await api(`/api/campaigns/${id}/draft-hot`, { method: 'POST', body: JSON.stringify({}) });
-        toast(`Drafted outreach for ${res.drafted} Hot lead(s)`);
+        toast(`Drafted outreach for ${res.drafted} Hot lead(s)`, 3500, 'success');
         loadCampaigns();
       } else if (action === 'reset-campaign') {
         await api(`/api/campaigns/${id}/reset`, { method: 'POST' });
@@ -1020,7 +1395,7 @@ function bindEvents() {
         loadCampaigns();
       }
     } catch (err) {
-      toast(err.message);
+      toast(err.message, 4500, 'error');
       if (action === 'run-campaign' || action === 'draft-hot') loadCampaigns();
     }
   });
@@ -1038,6 +1413,7 @@ function bindEvents() {
       provider: fd.get('provider'),
       min_rating: Number(fd.get('min_rating') || 0),
       min_reviews: Number(fd.get('min_reviews') || 0),
+      rated_only: fd.get('rated_only') === 'on',
       max_results_per_run: Number(fd.get('max_results_per_run') || 20),
       max_api_calls_per_run: Number(fd.get('max_api_calls_per_run') || 3),
       schedule_enabled: fd.get('schedule_enabled') === 'on',
@@ -1045,15 +1421,15 @@ function bindEvents() {
     try {
       if (editId) {
         await api(`/api/campaigns/${editId}`, { method: 'PATCH', body: JSON.stringify(payload) });
-        toast('Campaign updated');
+        toast('Campaign updated', 2800, 'success');
       } else {
         await api('/api/campaigns', { method: 'POST', body: JSON.stringify(payload) });
-        toast('Campaign created — click Run Now to discover leads!');
+        toast('Campaign created — click Run Now to discover leads!', 3500, 'success');
       }
       resetCampaignForm();
       loadCampaigns();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, 4500, 'error');
     }
   };
 
@@ -1065,10 +1441,10 @@ function bindEvents() {
       toast('Auditing website...');
       const res = await api('/api/leads', { method: 'POST', body: JSON.stringify(payload) });
       e.target.reset();
-      toast(`Lead ${res.action}: ${res.lead.tier} (${res.lead.score})`);
+      toast(`Lead ${res.action}: ${res.lead.tier} (${res.lead.score})`, 3200, 'success');
       await openLeadDrawer(res.lead.id);
     } catch (err) {
-      toast(err.message);
+      toast(err.message, 4500, 'error');
     }
   };
 
@@ -1092,10 +1468,10 @@ function bindEvents() {
         }),
       });
       document.getElementById('csvImportResult').textContent = `Done: ${res.added} added, ${res.enriched} enriched, ${res.skipped} skipped, ${res.hotCount} Hot.`;
-      toast(`Imported ${res.added} new lead(s)`);
+      toast(`Imported ${res.added} new lead(s)`, 3500, 'success');
     } catch (err) {
       document.getElementById('csvImportResult').textContent = err.message;
-      toast(err.message);
+      toast(err.message, 4500, 'error');
     }
   };
 
@@ -1115,10 +1491,10 @@ function bindEvents() {
     }
     try {
       await api('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) });
-      toast('Settings saved');
+      toast('Settings saved', 2800, 'success');
       loadSettings();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, 4500, 'error');
     }
   };
 
@@ -1134,6 +1510,29 @@ function bindEvents() {
   document.getElementById('mockupModalBackdrop').onclick = (e) => {
     if (e.target.id === 'mockupModalBackdrop') e.target.classList.remove('open');
   };
+
+  // Global keyboard shortcuts (Escape closes overlays; Ctrl+K / Cmd+K jumps to search)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const modal = document.getElementById('mockupModalBackdrop');
+      const drawer = document.getElementById('leadDrawerBackdrop');
+      if (modal.classList.contains('open')) {
+        modal.classList.remove('open');
+      } else if (drawer.classList.contains('open')) {
+        drawer.classList.remove('open');
+      }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (state.view !== 'leads') switchView('leads');
+      const input = document.getElementById('filterSearch');
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+  });
 
   // Mockup viewport & export buttons
   const setViewport = (width) => {
@@ -1155,7 +1554,7 @@ function bindEvents() {
     btn.textContent = 'Regenerating...';
     try {
       await openMockupModal(state.mockup.leadId, { forceRegenerate: true });
-      toast('Preview mockup regenerated');
+      toast('Preview mockup regenerated', 2800, 'success');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Regenerate Copy';
@@ -1172,9 +1571,9 @@ function bindEvents() {
         scale: 2,
         fileName: pngName,
       });
-      toast(`Saved ${pngName}`);
+      toast(`Saved ${pngName}`, 3200, 'success');
     } catch (err) {
-      toast(`PNG export failed: ${err.message}`);
+      toast(`PNG export failed: ${err.message}`, 4500, 'error');
     } finally {
       btn.disabled = false;
       btn.textContent = 'Export PNG Screenshot';
@@ -1182,12 +1581,13 @@ function bindEvents() {
   };
   document.getElementById('btnDownloadHtml').onclick = () => {
     downloadStandaloneHtml(state.mockup.html, state.mockup.fileName);
-    toast(`Downloaded ${state.mockup.fileName}`);
+    toast(`Downloaded ${state.mockup.fileName}`, 2800, 'success');
   };
   document.getElementById('btnOpenTab').onclick = () => openPreviewInNewTab(state.mockup.html);
 }
 
 async function init() {
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   bindEvents();
   const [{ niches }, { settings, quotas }] = await Promise.all([api('/api/niches'), api('/api/settings')]);
   state.niches = niches;
@@ -1208,4 +1608,4 @@ async function init() {
   await loadQueue();
 }
 
-init().catch((err) => toast(err.message));
+init().catch((err) => toast(err.message, 4500, 'error'));
