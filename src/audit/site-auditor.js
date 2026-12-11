@@ -365,6 +365,15 @@ export async function auditWebsite({
 
   const nichePreset = getNichePreset(niche);
   const inspection = inspectHtml(body, finalUrl, nichePreset, currentYear);
+  const visibleTextExcerpt = body
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 2500);
 
   // Polite secondary /contact page fetch if homepage had no email
   let contactEmail = inspection.emails[0] || null;
@@ -409,6 +418,7 @@ export async function auditWebsite({
     isFreeSubdomain: isFreeSubdomain(finalUrl),
     isPdfOrFileOnly: false,
     inspection,
+    visibleTextExcerpt,
     extractedContacts: {
       email: contactEmail,
       phoneRaw,
