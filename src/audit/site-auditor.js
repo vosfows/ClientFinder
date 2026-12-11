@@ -49,7 +49,25 @@ function isWafBlocked(status, headers, bodySample) {
   return false;
 }
 
-async function readBodyCapped(response, maxBytes = MAX_BODY_BYTES) {
+const NON_HTML_CONTENT_TYPES = [
+  'application/pdf',
+  'application/octet-stream',
+  'application/zip',
+  'application/msword',
+  'application/vnd.',
+  'application/rtf',
+  'image/',
+  'video/',
+  'audio/',
+];
+
+function isNonHtmlContentType(contentType) {
+  const ct = String(contentType || '').toLowerCase();
+  if (!ct) return false;
+  return NON_HTML_CONTENT_TYPES.some((prefix) => ct.includes(prefix));
+}
+
+async function readBodyCapped(response, maxBytes = MAX_BODY_BYTES, timeoutMs = 8000) {
   if (!response.body || typeof response.body.getReader !== 'function') {
     const txt = await response.text();
     return txt.slice(0, maxBytes);
@@ -58,9 +76,17 @@ async function readBodyCapped(response, maxBytes = MAX_BODY_BYTES) {
   const decoder = new TextDecoder('utf-8', { fatal: false });
   let total = 0;
   let result = '';
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    reader.cancel().catch(() => {});
+  }, timeoutMs);
+
   try {
     while (total < maxBytes) {
       const { done, value } = await reader.read();
+      if (timedOut) throw new Error('Body read timed out');
       if (done) break;
       const remaining = maxBytes - total;
       const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
@@ -71,8 +97,10 @@ async function readBodyCapped(response, maxBytes = MAX_BODY_BYTES) {
         break;
       }
     }
+    if (timedOut) throw new Error('Body read timed out');
     result += decoder.decode();
   } finally {
+    clearTimeout(timer);
     try {
       reader.releaseLock();
     } catch {
@@ -107,10 +135,20 @@ async function fetchWithRedirects(startUrl, fetchImpl, timeoutMs) {
 
     if (response.status >= 300 && response.status < 400) {
       const loc = response.headers?.get?.('location');
-      if (loc && hop < MAX_REDIRECTS) {
-        currentUrl = new URL(loc, currentUrl).toString();
-        continue;
+      await response.body?.cancel?.().catch?.(() => {});
+      if (!loc) {
+        const finalUrl = response.url && response.url.trim() ? response.url : currentUrl;
+        return { response, finalUrl, loadTimeMs: Date.now() - startedAt };
       }
+      const nextUrl = new URL(loc, currentUrl).toString();
+      if (classifySocialUrl(nextUrl).isSocial || isNonWebsiteFileUrl(nextUrl)) {
+        return { response, finalUrl: nextUrl, loadTimeMs: Date.now() - startedAt };
+      }
+      if (hop >= MAX_REDIRECTS) {
+        throw new Error('Too many redirects');
+      }
+      currentUrl = nextUrl;
+      continue;
     }
 
     const finalUrl = response.url && response.url.trim() ? response.url : currentUrl;
@@ -253,11 +291,7 @@ export async function auditWebsite({
   }
 
   // Check PDF or direct non-HTML document response (Review Focus #3)
-  if (
-    isNonWebsiteFileUrl(finalUrl) ||
-    contentType.includes('application/pdf') ||
-    contentType.startsWith('image/')
-  ) {
+  if (isNonWebsiteFileUrl(finalUrl) || isNonHtmlContentType(contentType)) {
     try {
       await response.body?.cancel?.();
     } catch {
@@ -278,7 +312,24 @@ export async function auditWebsite({
     };
   }
 
-  const body = await readBodyCapped(response, MAX_BODY_BYTES);
+  let body;
+  try {
+    body = await readBodyCapped(response, MAX_BODY_BYTES, timeoutMs);
+  } catch (readErr) {
+    return {
+      websiteStatus: 'unreachable',
+      finalUrl,
+      httpStatus: status,
+      loadTimeMs: Date.now() - (Date.now() - loadTimeMs),
+      isHttps: finalUrl.startsWith('https://') && !sslErrorFallback,
+      sslErrorFallback,
+      isFreeSubdomain: isFreeSubdomain(finalUrl),
+      isPdfOrFileOnly: false,
+      inspection: null,
+      extractedContacts: { email: null, phoneRaw: null, facebookUrl: null, instagramUrl: null, tiktokUrl: null },
+      notes: `Body read failed: ${readErr.message}`,
+    };
+  }
 
   if (isWafBlocked(status, response.headers, body.slice(0, 8192))) {
     return {
@@ -320,19 +371,28 @@ export async function auditWebsite({
   let facebookUrl = inspection.facebookUrl;
   let instagramUrl = inspection.instagramUrl;
   let tiktokUrl = inspection.tiktokUrl;
-  let phoneRaw = inspection.phones[0]?.raw || null;
+  const pickPreferredPhone = (phones) => (phones.find((p) => p.isMobile) || phones[0])?.raw || null;
+  let phoneRaw = pickPreferredPhone(inspection.phones);
+  let phoneIsMobile = Boolean(inspection.phones.some((p) => p.isMobile));
 
   if (!contactEmail && inspection.contactPageUrl && inspection.contactPageUrl !== finalUrl) {
     try {
-      const contactRes = await fetchWithRedirects(inspection.contactPageUrl, fetchImpl, Math.min(4000, timeoutMs));
+      const contactTimeout = Math.min(4000, timeoutMs);
+      const contactRes = await fetchWithRedirects(inspection.contactPageUrl, fetchImpl, contactTimeout);
       if (contactRes.response.status >= 200 && contactRes.response.status < 300) {
-        const contactHtml = await readBodyCapped(contactRes.response, 524_288);
+        const contactHtml = await readBodyCapped(contactRes.response, 524_288, contactTimeout);
         const contactInsp = inspectHtml(contactHtml, contactRes.finalUrl, nichePreset, currentYear);
         if (!contactEmail && contactInsp.emails[0]) contactEmail = contactInsp.emails[0];
         if (!facebookUrl && contactInsp.facebookUrl) facebookUrl = contactInsp.facebookUrl;
         if (!instagramUrl && contactInsp.instagramUrl) instagramUrl = contactInsp.instagramUrl;
         if (!tiktokUrl && contactInsp.tiktokUrl) tiktokUrl = contactInsp.tiktokUrl;
-        if (!phoneRaw && contactInsp.phones[0]) phoneRaw = contactInsp.phones[0].raw;
+        const contactMobile = contactInsp.phones.find((p) => p.isMobile);
+        if (contactMobile && !phoneIsMobile) {
+          phoneRaw = contactMobile.raw;
+          phoneIsMobile = true;
+        } else if (!phoneRaw) {
+          phoneRaw = pickPreferredPhone(contactInsp.phones);
+        }
       }
     } catch {
       // Secondary contact fetch is best-effort

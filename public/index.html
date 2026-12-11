@@ -130,8 +130,9 @@
 
         <div class="two-col">
           <div class="panel">
-            <h2>Create Campaign</h2>
+            <h2 id="campaignFormTitle">Create Campaign</h2>
             <form id="campaignForm" class="stack-form">
+              <input type="hidden" name="edit_id" id="campaignEditId" value="" />
               <label>
                 <span>Campaign Name</span>
                 <input name="name" required placeholder="e.g., Metro Manila Salons" />
@@ -177,7 +178,10 @@
                 <input type="checkbox" name="schedule_enabled" checked />
                 <span>Include in scheduled weekday CLI runs (<code>run-all-scheduled</code>)</span>
               </label>
-              <button type="submit" class="btn btn-primary">Create Campaign</button>
+              <div style="display:flex;gap:8px;">
+                <button type="submit" class="btn btn-primary" id="btnCampaignSubmit">Create Campaign</button>
+                <button type="button" class="btn btn-secondary" id="btnCancelCampaignEdit" style="display:none;">Cancel Edit</button>
+              </div>
             </form>
           </div>
 
@@ -443,6 +447,7 @@
           <span>Show "Prepared by Mark Kevin" banner</span>
         </label>
         <div class="toolbar-spacer"></div>
+        <button class="btn btn-secondary" id="btnRegenerateMockup">Regenerate Copy</button>
         <button class="btn btn-primary" id="btnExportPng">Export PNG Screenshot</button>
         <button class="btn btn-secondary" id="btnDownloadHtml">Download HTML</button>
         <button class="btn btn-secondary" id="btnOpenTab">Open Full Tab</button>

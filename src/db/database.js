@@ -158,6 +158,7 @@ export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   const db = new DatabaseSync(dbPath);
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA busy_timeout = 5000;');
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);

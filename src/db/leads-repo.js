@@ -234,7 +234,7 @@ export function createLeadsRepo(db) {
     if (norm.facebook_url && !existing.facebook_url) updates.facebook_url = norm.facebook_url;
     if (norm.instagram_url && !existing.instagram_url) updates.instagram_url = norm.instagram_url;
     if (norm.tiktok_url && !existing.tiktok_url) updates.tiktok_url = norm.tiktok_url;
-    if (norm.website_url && !existing.website_url) {
+    if (norm.website_url && (!existing.website_url || (isHigherFidelity && !existing.root_domain && norm.root_domain))) {
       updates.website_url = norm.website_url;
       updates.root_domain = norm.root_domain;
       websiteAddedOrChanged = true;

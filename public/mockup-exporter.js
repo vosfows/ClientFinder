@@ -8,6 +8,21 @@ export function buildForeignObjectSvg(xhtmlBody, { width = 1200, height = 1600 }
   );
 }
 
+export function computeExportHeight({ bodyScrollHeight = 0, docScrollHeight = 0 } = {}) {
+  const primary = Number(bodyScrollHeight) > 0 ? Number(bodyScrollHeight) : Number(docScrollHeight);
+  return Math.min(2600, Math.max(520, Math.ceil(primary || 960)));
+}
+
+export function toggleMockupBanner(html, showBanner) {
+  const input = String(html || '');
+  return input.replace(/<div\b([^>]*\bdata-preview-banner="true"[^>]*)>/i, (_match, attrs) => {
+    const cleaned = attrs.replace(/\s*style="[^"]*"/i, '');
+    return showBanner
+      ? `<div${cleaned}>`
+      : `<div${cleaned} style="display:none;">`;
+  });
+}
+
 function renderHtmlInHiddenIframe(html, width) {
   return new Promise((resolve, reject) => {
     const iframe = document.createElement('iframe');
@@ -15,7 +30,7 @@ function renderHtmlInHiddenIframe(html, width) {
     iframe.style.left = '-99999px';
     iframe.style.top = '0';
     iframe.style.width = `${width}px`;
-    iframe.style.height = '1200px';
+    iframe.style.height = '100px';
     iframe.style.border = '0';
     iframe.style.visibility = 'hidden';
 
@@ -46,13 +61,12 @@ export async function exportPreviewToPng(html, { width = 390, scale = 2, fileNam
     if (!doc || !doc.documentElement) {
       throw new Error('Mockup document is unavailable');
     }
-    const measuredHeight = Math.min(
-      2600,
-      Math.max(640, doc.documentElement.scrollHeight || doc.body?.scrollHeight || 1200)
-    );
+    const measuredHeight = computeExportHeight({
+      bodyScrollHeight: Math.max(doc.body?.scrollHeight || 0, doc.body?.offsetHeight || 0),
+      docScrollHeight: doc.documentElement.scrollHeight || 0,
+    });
     iframe.style.height = `${measuredHeight}px`;
 
-    // Ensure root has explicit XHTML namespace for SVG foreignObject rendering
     const root = doc.documentElement;
     root.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
     const serialized = new XMLSerializer().serializeToString(root);

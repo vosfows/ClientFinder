@@ -34,6 +34,7 @@ export async function discoverGooglePlaces({
   const collected = [];
   let apiCallsUsed = 0;
   let pageToken = null;
+  let partialError = null;
 
   for (let p = 0; p < pageCap; p++) {
     const body = {
@@ -58,13 +59,24 @@ export async function discoverGooglePlaces({
         body: JSON.stringify(body),
         signal: controller.signal,
       });
+    } catch (err) {
+      if (apiCallsUsed > 0) {
+        partialError = `Google Places page ${p + 1} failed: ${err.message}`;
+        break;
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Google Places API failed (HTTP ${res.status}): ${errText.slice(0, 200)}`);
+      const msg = `Google Places API failed (HTTP ${res.status}): ${errText.slice(0, 200)}`;
+      if (apiCallsUsed > 0) {
+        partialError = msg;
+        break;
+      }
+      throw new Error(msg);
     }
 
     apiCallsUsed++;
@@ -100,5 +112,6 @@ export async function discoverGooglePlaces({
     apiCallsUsed,
     hasMoreInLocation: false,
     nextPageOffset: 0,
+    partialError,
   };
 }

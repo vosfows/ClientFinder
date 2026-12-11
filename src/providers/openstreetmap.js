@@ -71,7 +71,7 @@ function normalizeOsmElement(el, niche, location) {
     source_provider: 'openstreetmap',
     external_id: `osm:${el.type || 'node'}:${el.id}`,
     google_maps_url: mapsUrl,
-    phone_raw: tags.phone || tags['contact:phone'] || tags['contact:mobile'] || null,
+    phone_raw: [tags.phone, tags['contact:phone'], tags['contact:mobile']].filter(Boolean).join(' / ') || null,
     email: tags.email || tags['contact:email'] || null,
     facebook_url: tags['contact:facebook'] || tags.facebook || null,
     instagram_url: tags['contact:instagram'] || tags.instagram || null,

@@ -137,3 +137,50 @@ test('campaigns repo manages multi-location cursors, resets, and geocode/overpas
   campaigns.setOverpassCache('salon:Makati', [{ id: 1 }]);
   assert.deepEqual(campaigns.getOverpassCache('salon:Makati', 7), [{ id: 1 }]);
 });
+
+test('openDatabase configures PRAGMA busy_timeout >= 5000 for file-backed SQLite databases', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phcf-busy-'));
+  const db = openDatabase(path.join(tmpDir, 'busy.db'));
+  try {
+    const row = db.prepare('PRAGMA busy_timeout').get();
+    const timeoutVal = row.timeout ?? row.busy_timeout ?? Object.values(row)[0];
+    assert.ok(Number(timeoutVal) >= 5000, `Expected busy_timeout >= 5000, got ${timeoutVal}`);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('upsertOrEnrichLead upgrades social-only website_url when higher-fidelity provider supplies owned domain', () => {
+  const db = openDatabase(':memory:');
+  const leads = createLeadsRepo(db);
+  const first = leads.upsertOrEnrichLead({
+    name: 'Brew Craft Cafe',
+    niche: 'coffee_shop',
+    city: 'Makati',
+    source_provider: 'openstreetmap',
+    external_id: 'osm:999',
+    website_url: 'https://facebook.com/brewcraftph',
+  });
+  assert.equal(first.lead.root_domain, null);
+  assert.equal(first.lead.facebook_url, 'https://facebook.com/brewcraftph');
+
+  const upgraded = leads.upsertOrEnrichLead({
+    name: 'Brew Craft Cafe',
+    niche: 'coffee_shop',
+    city: 'Makati',
+    source_provider: 'serper',
+    external_id: 'serper:999',
+    website_url: 'https://brewcraft.ph',
+    rating: 4.7,
+    review_count: 60,
+  });
+  assert.equal(upgraded.action, 'enriched');
+  assert.equal(upgraded.needsReaudit, true);
+  assert.equal(upgraded.lead.website_url, 'https://brewcraft.ph');
+  assert.equal(upgraded.lead.root_domain, 'brewcraft.ph');
+  assert.equal(upgraded.lead.facebook_url, 'https://facebook.com/brewcraftph');
+});

@@ -125,3 +125,84 @@ test('buildForeignObjectSvg produces valid XHTML-wrapped SVG preserving UTF-8 an
   assert.match(svg, /<foreignObject x="0" y="0" width="390" height="844">/);
   assert.match(svg, /J&amp;J Café Niño ₱499/);
 });
+
+test('API exercises queue, campaign CRUD/run/reset/draft-hot, and lead audit/followup/snooze/notes endpoints', async () => {
+  const mockFetch = async (url) => {
+    if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+    return new Response(
+      JSON.stringify({ elements: [{ id: 88, tags: { name: 'Smile Studio', phone: '09173334444' } }] }),
+      { status: 200 }
+    );
+  };
+  const app = createAppServer({
+    dbPath: ':memory:',
+    fetchImpl: mockFetch,
+    auditImpl: async () => ({ websiteStatus: 'missing', extractedContacts: {} }),
+  });
+  try {
+    const campRes = await app.inject({
+      method: 'POST',
+      url: '/api/campaigns',
+      body: { name: 'QC Dental', niche: 'dental', locations: ['Quezon City'], provider: 'openstreetmap' },
+    });
+    assert.equal(campRes.status, 201);
+    const campId = campRes.json().campaign.id;
+
+    const patchCamp = await app.inject({
+      method: 'PATCH',
+      url: `/api/campaigns/${campId}`,
+      body: { locations: ['Quezon City', 'Makati'], schedule_enabled: true },
+    });
+    assert.equal(patchCamp.status, 200);
+    assert.equal(patchCamp.json().campaign.locations.length, 2);
+
+    const runRes = await app.inject({ method: 'POST', url: `/api/campaigns/${campId}/run` });
+    assert.equal(runRes.status, 200);
+    assert.equal(runRes.json().summary.added, 1);
+
+    const draftHot = await app.inject({ method: 'POST', url: `/api/campaigns/${campId}/draft-hot`, body: {} });
+    assert.equal(draftHot.status, 200);
+    assert.equal(draftHot.json().drafted, 1);
+
+    const resetRes = await app.inject({ method: 'POST', url: `/api/campaigns/${campId}/reset` });
+    assert.equal(resetRes.status, 200);
+    assert.equal(resetRes.json().campaign.location_index, 0);
+
+    const queue = (await app.inject({ method: 'GET', url: '/api/queue' })).json();
+    assert.equal(queue.hotLeads.length, 1);
+    const leadId = queue.hotLeads[0].id;
+
+    assert.equal((await app.inject({ method: 'POST', url: `/api/leads/${leadId}/audit` })).status, 200);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/leads/${leadId}/stage`, body: { stage: 'Contacted' } })).status, 200);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/leads/${leadId}/followup`, body: { note: 'Day 3' } })).status, 200);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/leads/${leadId}/snooze`, body: { days: 2 } })).status, 200);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/leads/${leadId}/notes`, body: { note: 'Asked for rates' } })).status, 200);
+  } finally {
+    await app.close();
+  }
+});
+
+test('mockup-exporter toggles banner in-memory and computes unpadded content height', async () => {
+  const mod = await import('../public/mockup-exporter.js');
+  assert.equal(typeof mod.toggleMockupBanner, 'function');
+  assert.equal(typeof mod.computeExportHeight, 'function');
+
+  const html = '<html><body><div class="concept-banner" data-preview-banner="true">Banner</div><main>Hi</main></body></html>';
+  const hidden = mod.toggleMockupBanner(html, false);
+  assert.match(hidden, /data-preview-banner="true"[^>]*style="display:none;?"/);
+  const shown = mod.toggleMockupBanner(hidden, true);
+  assert.doesNotMatch(shown, /display:none/);
+
+  // Desktop page is 880px tall while iframe might report 1200px documentElement
+  assert.equal(mod.computeExportHeight({ bodyScrollHeight: 880, docScrollHeight: 1200 }), 880);
+});
+
+test('dashboard app.js exposes drawer contact/follow-up editing, campaign editing, and safe async error recovery', async () => {
+  const fs = await import('node:fs');
+  const appSrc = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(appSrc, /drawerContactsForm/);
+  assert.match(appSrc, /drawerFollowupDate/);
+  assert.match(appSrc, /edit-campaign/);
+  assert.match(appSrc, /btnRegenerateMockup/);
+  assert.match(appSrc, /btn\.textContent\s*=\s*'Generate Pitch'/);
+});

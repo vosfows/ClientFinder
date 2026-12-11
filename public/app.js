@@ -2,15 +2,17 @@ import {
   exportPreviewToPng,
   downloadStandaloneHtml,
   openPreviewInNewTab,
+  toggleMockupBanner,
 } from './mockup-exporter.js';
 
 const state = {
   view: 'queue',
   niches: [],
+  campaigns: [],
   settings: null,
   quotas: null,
   currentLead: null,
-  mockup: { leadId: null, html: '', fileName: 'preview.html', width: 390 },
+  mockup: { leadId: null, baseHtml: '', html: '', fileName: 'preview.html', width: 390 },
 };
 
 function esc(val) {
@@ -57,6 +59,16 @@ async function copyText(text, label = 'Copied to clipboard') {
   }
 }
 
+function runSafe(fn) {
+  return async (...args) => {
+    try {
+      await fn(...args);
+    } catch (err) {
+      toast(err.message || 'Something went wrong');
+    }
+  };
+}
+
 function switchView(viewName) {
   state.view = viewName;
   document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -65,10 +77,10 @@ function switchView(viewName) {
   document.querySelectorAll('.view').forEach((sec) => {
     sec.classList.toggle('active', sec.id === `view-${viewName}`);
   });
-  if (viewName === 'queue') loadQueue();
-  if (viewName === 'leads') loadLeads();
-  if (viewName === 'campaigns') loadCampaigns();
-  if (viewName === 'settings') loadSettings();
+  if (viewName === 'queue') loadQueue().catch((e) => toast(e.message));
+  if (viewName === 'leads') loadLeads().catch((e) => toast(e.message));
+  if (viewName === 'campaigns') loadCampaigns().catch((e) => toast(e.message));
+  if (viewName === 'settings') loadSettings().catch((e) => toast(e.message));
 }
 
 function renderSidebarQuota(quotas) {
@@ -254,13 +266,33 @@ function renderLeadDrawer(lead) {
 
     <div class="drawer-section">
       <h3>One-Click Outreach Channels</h3>
-      <div class="lead-actions">
+      <div class="lead-actions" style="margin-bottom:12px;">
         ${waHref ? `<a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">Open WhatsApp (${esc(lead.phone_display)})</a>` : ''}
         ${lead.phone_display && !waHref ? `<button class="btn btn-secondary btn-sm" id="btnCopyPhone">Copy Landline (${esc(lead.phone_display)})</button>` : ''}
         ${emailHref ? `<a class="btn btn-primary btn-sm" href="${esc(emailHref)}">Open Email (${esc(lead.email)})</a>` : ''}
         ${fbHref ? `<button class="btn btn-fb btn-sm" id="btnOpenFbCopy">Open Facebook + Copy DM</button>` : ''}
-        ${!waHref && !emailHref && !fbHref && !lead.phone_display ? '<span class="muted small">No contact links extracted yet — edit contact info below after checking Google Maps/FB.</span>' : ''}
+        ${!waHref && !emailHref && !fbHref && !lead.phone_display ? '<span class="muted small">No contact links extracted yet — add phone, email, or FB link below.</span>' : ''}
       </div>
+      <details>
+        <summary class="small" style="cursor:pointer;font-weight:600;color:var(--primary);">Edit Contact Info &amp; Website</summary>
+        <form id="drawerContactsForm" class="stack-form" style="margin-top:10px;">
+          <div class="form-row">
+            <label><span>Phone / Mobile</span><input name="phone_raw" value="${esc(lead.phone_raw || '')}" placeholder="0917 123 4567" /></label>
+            <label><span>Email</span><input name="email" type="email" value="${esc(lead.email || '')}" placeholder="hello@biz.ph" /></label>
+          </div>
+          <div class="form-row">
+            <label><span>Website URL</span><input name="website_url" value="${esc(lead.website_url || '')}" placeholder="https://..." /></label>
+            <label><span>Facebook URL</span><input name="facebook_url" value="${esc(lead.facebook_url || '')}" placeholder="https://facebook.com/..." /></label>
+          </div>
+          <div class="form-row">
+            <label><span>Instagram URL</span><input name="instagram_url" value="${esc(lead.instagram_url || '')}" placeholder="https://instagram.com/..." /></label>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="submit" class="btn btn-secondary btn-sm">Save Contacts</button>
+            <label class="checkbox-inline small"><input type="checkbox" name="reaudit_after" checked /><span>Re-audit &amp; re-score after saving</span></label>
+          </div>
+        </form>
+      </details>
     </div>
 
     <div class="drawer-section">
@@ -294,7 +326,7 @@ function renderLeadDrawer(lead) {
       <h3>1-Page Website Concept Mockup</h3>
       <p class="muted small" style="margin-bottom:10px;">Generate a tailored 1-page preview with PNG screenshot export ready for Messenger or WhatsApp.</p>
       <div class="lead-actions">
-        <button class="btn btn-primary btn-sm" id="btnLaunchMockup">${lead.mockup_html ? 'Open / Regenerate Preview Mockup' : 'Generate 1-Page Preview Mockup'}</button>
+        <button class="btn btn-primary btn-sm" id="btnLaunchMockup">${lead.mockup_html ? 'Open Saved Preview Mockup' : 'Generate 1-Page Preview Mockup'}</button>
       </div>
     </div>
 
@@ -306,6 +338,8 @@ function renderLeadDrawer(lead) {
       <div class="lead-actions" style="margin-bottom:10px;">
         <button class="btn btn-primary btn-sm" id="btnDrawerLogFollowup">Log Follow-up</button>
         <button class="btn btn-secondary btn-sm" id="btnDrawerSnooze">Snooze +3 Days</button>
+        <input type="date" id="drawerFollowupDate" value="${esc(lead.next_followup_at ? lead.next_followup_at.slice(0, 10) : '')}" aria-label="Next follow-up date" />
+        <button class="btn btn-secondary btn-sm" id="btnSaveFollowupDate">Set Date</button>
       </div>
       <div style="display:flex;gap:8px;margin-bottom:10px;">
         <input id="txtNewNote" style="flex:1;" placeholder="Add a note (e.g., Owner replied, wants ₱15k quote)..." />
@@ -315,7 +349,7 @@ function renderLeadDrawer(lead) {
     </div>
   `;
 
-  document.getElementById('drawerStageSelect').onchange = async (e) => {
+  document.getElementById('drawerStageSelect').onchange = runSafe(async (e) => {
     const res = await api(`/api/leads/${lead.id}/stage`, {
       method: 'POST',
       body: JSON.stringify({ stage: e.target.value }),
@@ -324,22 +358,45 @@ function renderLeadDrawer(lead) {
     renderLeadDrawer(res.lead);
     toast(`Moved to ${e.target.value}`);
     refreshActiveView();
-  };
+  });
 
-  document.getElementById('btnReauditLead').onclick = async () => {
+  document.getElementById('btnReauditLead').onclick = runSafe(async () => {
     toast('Re-auditing website...');
     const res = await api(`/api/leads/${lead.id}/audit`, { method: 'POST' });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
     toast(`Updated score: ${res.lead.tier} (${res.lead.score})`);
     refreshActiveView();
-  };
+  });
+
+  document.getElementById('drawerContactsForm').onsubmit = runSafe(async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const reaudit = fd.get('reaudit_after') === 'on';
+    let res = await api(`/api/leads/${lead.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        phone_raw: fd.get('phone_raw'),
+        email: fd.get('email'),
+        website_url: fd.get('website_url'),
+        facebook_url: fd.get('facebook_url'),
+        instagram_url: fd.get('instagram_url'),
+      }),
+    });
+    if (reaudit) {
+      res = await api(`/api/leads/${lead.id}/audit`, { method: 'POST' });
+    }
+    state.currentLead = res.lead;
+    renderLeadDrawer(res.lead);
+    toast(reaudit ? `Contacts saved & re-scored (${res.lead.tier} ${res.lead.score})` : 'Contacts saved');
+    refreshActiveView();
+  });
 
   document.getElementById('btnCopyPhone')?.addEventListener('click', () => copyText(lead.phone_display, 'Phone copied'));
-  document.getElementById('btnOpenFbCopy')?.addEventListener('click', async () => {
+  document.getElementById('btnOpenFbCopy')?.addEventListener('click', () => {
     const dm = document.getElementById('txtDm').value.trim();
-    if (dm) await copyText(dm, 'DM copied — opening Facebook page');
     window.open(fbHref, '_blank', 'noopener');
+    if (dm) copyText(dm, 'DM copied — opened Facebook page');
   });
 
   document.getElementById('btnGeneratePitch').onclick = async (e) => {
@@ -355,8 +412,11 @@ function renderLeadDrawer(lead) {
       state.currentLead = res.lead;
       renderLeadDrawer(res.lead);
       toast(`Outreach drafted (${res.drafts.source})`);
+    } catch (err) {
+      toast(err.message);
     } finally {
       btn.disabled = false;
+      btn.textContent = 'Generate Pitch';
     }
   };
 
@@ -368,7 +428,7 @@ function renderLeadDrawer(lead) {
     copyText(`Subject: ${sub}\n\n${body}`, 'Email copied');
   };
 
-  document.getElementById('btnSaveDrafts').onclick = async () => {
+  document.getElementById('btnSaveDrafts').onclick = runSafe(async () => {
     const nextDrafts = {
       ...(lead.outreach_drafts || {}),
       language: document.getElementById('pitchLangSelect').value,
@@ -384,59 +444,129 @@ function renderLeadDrawer(lead) {
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
     toast('Pitch edits saved');
-  };
+  });
 
-  document.getElementById('btnLaunchMockup').onclick = () => openMockupModal(lead.id);
+  document.getElementById('btnLaunchMockup').onclick = runSafe(() => openMockupModal(lead, { forceRegenerate: false }));
 
-  document.getElementById('btnDrawerLogFollowup').onclick = async () => {
+  document.getElementById('btnDrawerLogFollowup').onclick = runSafe(async () => {
     const res = await api(`/api/leads/${lead.id}/followup`, { method: 'POST', body: JSON.stringify({}) });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
     toast('Follow-up logged');
     refreshActiveView();
-  };
+  });
 
-  document.getElementById('btnDrawerSnooze').onclick = async () => {
+  document.getElementById('btnDrawerSnooze').onclick = runSafe(async () => {
     const res = await api(`/api/leads/${lead.id}/snooze`, { method: 'POST', body: JSON.stringify({ days: 3 }) });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
     toast('Follow-up snoozed +3 days');
     refreshActiveView();
-  };
+  });
 
-  document.getElementById('btnAddNote').onclick = async () => {
+  document.getElementById('btnSaveFollowupDate').onclick = runSafe(async () => {
+    const dateStr = document.getElementById('drawerFollowupDate').value;
+    const nextIso = dateStr ? `${dateStr}T09:00:00.000Z` : null;
+    const res = await api(`/api/leads/${lead.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ next_followup_at: nextIso }),
+    });
+    state.currentLead = res.lead;
+    renderLeadDrawer(res.lead);
+    toast(dateStr ? `Follow-up date set to ${dateStr}` : 'Follow-up date cleared');
+    refreshActiveView();
+  });
+
+  document.getElementById('btnAddNote').onclick = runSafe(async () => {
     const note = document.getElementById('txtNewNote').value.trim();
     if (!note) return;
     const res = await api(`/api/leads/${lead.id}/notes`, { method: 'POST', body: JSON.stringify({ note }) });
     state.currentLead = res.lead;
     renderLeadDrawer(res.lead);
     toast('Note saved');
-  };
+  });
 }
 
-async function openMockupModal(leadId) {
+function slugMockupFileName(name) {
+  const base = String(name || 'preview')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${base || 'business'}-preview.html`;
+}
+
+function applyMockupBannerState() {
   const showBanner = document.getElementById('chkShowBanner').checked;
-  toast('Generating 1-page preview mockup...');
-  const res = await api(`/api/leads/${leadId}/mockup`, {
-    method: 'POST',
-    body: JSON.stringify({ showBanner }),
-  });
+  state.mockup.html = toggleMockupBanner(state.mockup.baseHtml, showBanner);
+  document.getElementById('mockupIframe').srcdoc = state.mockup.html;
+}
+
+async function openMockupModal(leadOrId, { forceRegenerate = false } = {}) {
+  const lead = typeof leadOrId === 'object' ? leadOrId : state.currentLead;
+  const leadId = typeof leadOrId === 'object' ? leadOrId.id : leadOrId;
+
+  let baseHtml = !forceRegenerate && lead?.mockup_html ? lead.mockup_html : null;
+  let fileName = slugMockupFileName(lead?.name);
+  let titleName = lead?.name || `Lead #${leadId}`;
+
+  if (!baseHtml) {
+    toast('Generating 1-page preview mockup...');
+    const res = await api(`/api/leads/${leadId}/mockup`, {
+      method: 'POST',
+      body: JSON.stringify({ showBanner: true }),
+    });
+    baseHtml = res.html;
+    fileName = res.fileName || fileName;
+    titleName = res.lead?.name || titleName;
+    if (state.currentLead && state.currentLead.id === leadId) {
+      state.currentLead = res.lead;
+      renderLeadDrawer(res.lead);
+    }
+  }
+
   state.mockup = {
     leadId,
-    html: res.html,
-    fileName: res.fileName || 'preview.html',
+    baseHtml,
+    html: baseHtml,
+    fileName,
     width: state.mockup.width || 390,
   };
-  document.getElementById('mockupModalTitle').textContent = `Preview Mockup — ${res.lead.name}`;
-  document.getElementById('mockupIframe').srcdoc = res.html;
+  document.getElementById('mockupModalTitle').textContent = `Preview Mockup — ${titleName}`;
+  applyMockupBannerState();
   document.getElementById('mockupModalBackdrop').classList.add('open');
-  if (state.currentLead && state.currentLead.id === leadId) {
-    state.currentLead = res.lead;
-  }
+}
+
+function startEditCampaign(campaign) {
+  const form = document.getElementById('campaignForm');
+  document.getElementById('campaignEditId').value = String(campaign.id);
+  document.getElementById('campaignFormTitle').textContent = `Edit Campaign — ${campaign.name}`;
+  document.getElementById('btnCampaignSubmit').textContent = 'Save Campaign';
+  document.getElementById('btnCancelCampaignEdit').style.display = 'inline-flex';
+  form.elements.namedItem('name').value = campaign.name;
+  form.elements.namedItem('niche').value = campaign.niche;
+  form.elements.namedItem('locations').value = campaign.locations.join('\n');
+  form.elements.namedItem('provider').value = campaign.provider;
+  form.elements.namedItem('min_rating').value = campaign.min_rating;
+  form.elements.namedItem('min_reviews').value = campaign.min_reviews;
+  form.elements.namedItem('max_results_per_run').value = campaign.max_results_per_run;
+  form.elements.namedItem('max_api_calls_per_run').value = campaign.max_api_calls_per_run;
+  form.elements.namedItem('schedule_enabled').checked = Boolean(campaign.schedule_enabled);
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function resetCampaignForm() {
+  const form = document.getElementById('campaignForm');
+  form.reset();
+  document.getElementById('campaignEditId').value = '';
+  document.getElementById('campaignFormTitle').textContent = 'Create Campaign';
+  document.getElementById('btnCampaignSubmit').textContent = 'Create Campaign';
+  document.getElementById('btnCancelCampaignEdit').style.display = 'none';
 }
 
 async function loadCampaigns() {
   const { campaigns, runs } = await api('/api/campaigns');
+  state.campaigns = campaigns;
   const listEl = document.getElementById('campaignsList');
 
   listEl.innerHTML = campaigns.length
@@ -456,9 +586,11 @@ async function loadCampaigns() {
           <div class="lead-meta">
             Progress: area ${Math.min(c.location_index + 1, c.locations.length)}/${c.locations.length} · Scheduled: ${c.schedule_enabled ? 'Yes' : 'No'}
           </div>
+          ${c.status === 'exhausted' ? '<div class="lead-finding">All areas covered — click Edit to add more cities or Reset to re-scan.</div>' : ''}
         </div>
         <div class="lead-actions">
           <button class="btn btn-primary btn-sm" data-action="run-campaign" data-id="${c.id}">Run Now</button>
+          <button class="btn btn-secondary btn-sm" data-action="edit-campaign" data-id="${c.id}">Edit</button>
           <button class="btn btn-secondary btn-sm" data-action="draft-hot" data-id="${c.id}">Draft Hot Leads</button>
           <button class="btn btn-secondary btn-sm" data-action="reset-campaign" data-id="${c.id}">Reset</button>
           <button class="btn btn-danger btn-sm" data-action="delete-campaign" data-id="${c.id}">Delete</button>
@@ -573,6 +705,9 @@ function bindEvents() {
         toast(`Done (${summary.status}): +${summary.added} added, ${summary.enriched} enriched, ${summary.hotCount} Hot`);
         loadCampaigns();
         loadSettings();
+      } else if (action === 'edit-campaign') {
+        const camp = state.campaigns.find((c) => String(c.id) === String(id));
+        if (camp) startEditCampaign(camp);
       } else if (action === 'draft-hot') {
         btn.disabled = true;
         btn.textContent = 'Drafting...';
@@ -595,26 +730,32 @@ function bindEvents() {
     }
   });
 
+  document.getElementById('btnCancelCampaignEdit').onclick = () => resetCampaignForm();
+
   document.getElementById('campaignForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const editId = String(fd.get('edit_id') || '').trim();
+    const payload = {
+      name: fd.get('name'),
+      niche: fd.get('niche'),
+      locations: fd.get('locations'),
+      provider: fd.get('provider'),
+      min_rating: Number(fd.get('min_rating') || 0),
+      min_reviews: Number(fd.get('min_reviews') || 0),
+      max_results_per_run: Number(fd.get('max_results_per_run') || 20),
+      max_api_calls_per_run: Number(fd.get('max_api_calls_per_run') || 3),
+      schedule_enabled: fd.get('schedule_enabled') === 'on',
+    };
     try {
-      await api('/api/campaigns', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: fd.get('name'),
-          niche: fd.get('niche'),
-          locations: fd.get('locations'),
-          provider: fd.get('provider'),
-          min_rating: Number(fd.get('min_rating') || 0),
-          min_reviews: Number(fd.get('min_reviews') || 0),
-          max_results_per_run: Number(fd.get('max_results_per_run') || 20),
-          max_api_calls_per_run: Number(fd.get('max_api_calls_per_run') || 3),
-          schedule_enabled: fd.get('schedule_enabled') === 'on',
-        }),
-      });
-      e.target.reset();
-      toast('Campaign created — click Run Now to discover leads!');
+      if (editId) {
+        await api(`/api/campaigns/${editId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        toast('Campaign updated');
+      } else {
+        await api('/api/campaigns', { method: 'POST', body: JSON.stringify(payload) });
+        toast('Campaign created — click Run Now to discover leads!');
+      }
+      resetCampaignForm();
       loadCampaigns();
     } catch (err) {
       toast(err.message);
@@ -707,8 +848,21 @@ function bindEvents() {
   document.getElementById('btnViewportMobile').onclick = () => setViewport(390);
   document.getElementById('btnViewportDesktop').onclick = () => setViewport(1200);
   document.getElementById('chkShowBanner').onchange = () => {
-    if (state.mockup.leadId) openMockupModal(state.mockup.leadId);
+    if (state.mockup.baseHtml) applyMockupBannerState();
   };
+  document.getElementById('btnRegenerateMockup').onclick = runSafe(async (e) => {
+    if (!state.mockup.leadId) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Regenerating...';
+    try {
+      await openMockupModal(state.mockup.leadId, { forceRegenerate: true });
+      toast('Preview mockup regenerated');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Regenerate Copy';
+    }
+  });
   document.getElementById('btnExportPng').onclick = async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;

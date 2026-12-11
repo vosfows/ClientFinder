@@ -125,9 +125,12 @@ export async function runCampaign({
       apiCallsUsed += result.apiCallsUsed;
       settingsRepo.incrementUsage(provider, result.apiCallsUsed, yearMonth);
     }
+    if (result.partialError) {
+      errors.push(`${location}: ${result.partialError}`);
+    }
 
+    // Process every lead returned on an already-fetched page so paid results are never discarded
     for (const candidate of result.leads || []) {
-      if (added + enriched >= maxResultsPerRun) break;
       if (!passesCampaignFilters(candidate, campaign)) {
         skipped++;
         continue;

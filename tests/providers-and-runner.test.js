@@ -147,3 +147,94 @@ test('runAllScheduledCampaigns rotates OpenStreetMap cache across runs until exh
   const r3 = await runAllScheduledCampaigns({ db, fetchImpl: mockFetch, auditImpl: mockAudit });
   assert.equal(r3.runs.length, 0); // Exhausted campaigns are skipped automatically
 });
+
+test('discoverOpenStreetMap combines landline phone and contact:mobile so PH mobile is preserved', async () => {
+  const { discoverOpenStreetMap } = await import('../src/providers/openstreetmap.js');
+  const { normalizePhPhone } = await import('../src/utils/ph-phone.js');
+  const mockFetch = async (url) => {
+    if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+    return new Response(
+      JSON.stringify({
+        elements: [
+          {
+            id: 77,
+            tags: { name: 'Studio Luxe', phone: '(02) 8123-4567', 'contact:mobile': '0917-999-8877' },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+  const res = await discoverOpenStreetMap({ niche: 'salon', location: 'Makati', fetchImpl: mockFetch });
+  const parsed = normalizePhPhone(res.leads[0].phone_raw);
+  assert.equal(parsed.isMobile, true);
+  assert.equal(parsed.e164, '+639179998877');
+});
+
+test('discoverGooglePlaces preserves page-1 leads and apiCallsUsed if page 2 fails', async () => {
+  let page = 0;
+  const mockFetch = async () => {
+    page++;
+    if (page === 1) {
+      return new Response(
+        JSON.stringify({
+          places: [{ id: 'gp1', displayName: { text: 'Clinic One' }, rating: 4.9, userRatingCount: 70 }],
+          nextPageToken: 'tok-2',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('rate limited', { status: 429 });
+  };
+  const res = await discoverGooglePlaces({
+    niche: 'dental',
+    location: 'Makati',
+    maxResults: 20,
+    maxPages: 3,
+    apiKey: 'gk',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(res.apiCallsUsed, 1);
+  assert.equal(res.leads.length, 1);
+  assert.equal(res.leads[0].name, 'Clinic One');
+  assert.match(res.partialError || '', /429/);
+});
+
+test('runCampaign saves all leads from an already-paid API page instead of discarding tail leads', async () => {
+  const db = openDatabase(':memory:');
+  const settings = createSettingsRepo(db);
+  const campaigns = createCampaignsRepo(db);
+  const leads = createLeadsRepo(db);
+  settings.updateSettings({ serper_api_key: 'sk' });
+
+  const c = campaigns.createCampaign({
+    name: 'Small Target Run',
+    niche: 'salon',
+    locations: ['Makati'],
+    provider: 'serper',
+    max_results_per_run: 2,
+    max_api_calls_per_run: 1,
+  });
+
+  const mockFetch = async (url) => {
+    if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+    return new Response(
+      JSON.stringify({
+        places: [
+          { cid: '1', title: 'Salon 1', phoneNumber: '09170000001' },
+          { cid: '2', title: 'Salon 2', phoneNumber: '09170000002' },
+          { cid: '3', title: 'Salon 3', phoneNumber: '09170000003' },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+  const run = await runCampaign({
+    campaignId: c.id,
+    db,
+    fetchImpl: mockFetch,
+    auditImpl: async () => ({ websiteStatus: 'missing', extractedContacts: {} }),
+  });
+  assert.equal(run.added, 3);
+  assert.equal(leads.listLeads().length, 3);
+});

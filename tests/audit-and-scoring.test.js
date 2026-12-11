@@ -126,3 +126,91 @@ test('scoreLead calibrates FB-only, Day-1 unrated OSM, zero-contact downgrade, a
   assert.equal(poorRating.score, 0);
   assert.equal(poorRating.tier, 'Skip');
 });
+
+test('auditWebsite short-circuits 301 Location to Facebook without fetching facebook.com and rejects >5 redirects', async () => {
+  const fetchedUrls = [];
+  let cancelled = false;
+  const redirectFetch = async (url) => {
+    fetchedUrls.push(url);
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array([1, 2, 3]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(stream, {
+      status: 301,
+      headers: { location: 'https://www.facebook.com/glamsalonph' },
+    });
+  };
+  const audit = await auditWebsite({ websiteUrl: 'https://bit.ly/glamsalonph', niche: 'salon', fetchImpl: redirectFetch });
+  assert.equal(audit.websiteStatus, 'social_only');
+  assert.equal(audit.extractedContacts.facebookUrl, 'https://www.facebook.com/glamsalonph');
+  assert.deepEqual(fetchedUrls, ['https://bit.ly/glamsalonph']);
+  assert.equal(cancelled, true);
+
+  let hops = 0;
+  const loopFetch = async (url) => {
+    hops++;
+    return new Response(null, { status: 302, headers: { location: `${url}?h=${hops}` } });
+  };
+  const loopAudit = await auditWebsite({ websiteUrl: 'https://loop.ph', niche: 'salon', fetchImpl: loopFetch });
+  assert.equal(loopAudit.websiteStatus, 'unreachable');
+  assert.match(loopAudit.notes, /Too many redirects/i);
+});
+
+test('auditWebsite classifies octet-stream as non-HTML file, cancels >1MB stream early, and times out stalled body reads', async () => {
+  const octetFetch = async () =>
+    new Response('binary-pdf-bytes', { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+  const octetAudit = await auditWebsite({ websiteUrl: 'https://resto.ph/menu', niche: 'restaurant', fetchImpl: octetFetch });
+  assert.equal(octetAudit.isPdfOrFileOnly, true);
+
+  let chunksEmitted = 0;
+  let streamCancelled = false;
+  const chunk = new Uint8Array(300_000).fill(97);
+  const bigStreamFetch = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          chunksEmitted++;
+          if (chunksEmitted > 20) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/html' } }
+    );
+  const bigAudit = await auditWebsite({ websiteUrl: 'https://stream.ph', niche: 'salon', fetchImpl: bigStreamFetch });
+  assert.equal(bigAudit.websiteStatus, 'live');
+  assert.equal(streamCancelled, true);
+  assert.ok(chunksEmitted <= 6);
+
+  const stalledFetch = async () =>
+    new Response(
+      new ReadableStream({
+        start() {},
+      }),
+      { status: 200, headers: { 'content-type': 'text/html' } }
+    );
+  const stalledAudit = await auditWebsite({
+    websiteUrl: 'https://stalled.ph',
+    niche: 'salon',
+    fetchImpl: stalledFetch,
+    timeoutMs: 80,
+  });
+  assert.equal(stalledAudit.websiteStatus, 'unreachable');
+});
+
+test('auditWebsite prefers PH mobile over landline when website lists both', async () => {
+  const html = '<html><head><meta name="viewport" content="width=device-width"></head><body>Call (02) 8123-4567 or 0917-555-8899</body></html>';
+  const mockFetch = async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  const audit = await auditWebsite({ websiteUrl: 'https://clinic.ph', niche: 'dental', fetchImpl: mockFetch });
+  assert.match(audit.extractedContacts.phoneRaw, /0917/);
+});
