@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import http from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -6,6 +7,12 @@ import { openDatabase } from '../db/database.js';
 import { auditWebsite } from '../audit/site-auditor.js';
 import { createRouter, sendJson, sendText, serveStatic } from './router.js';
 import { registerApiRoutes } from './api-routes.js';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // ignore
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

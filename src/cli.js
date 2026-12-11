@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openDatabase } from './db/database.js';
@@ -5,6 +6,12 @@ import { createSettingsRepo } from './db/settings-repo.js';
 import { createLeadsRepo } from './db/leads-repo.js';
 import { auditWebsite } from './audit/site-auditor.js';
 import { runCampaign, runAllScheduledCampaigns } from './services/campaign-runner.js';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // ignore
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

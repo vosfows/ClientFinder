@@ -1,4 +1,5 @@
 import { NICHES } from '../config/niches.js';
+import { APP_VERSION } from '../config/version.js';
 import { createSettingsRepo } from '../db/settings-repo.js';
 import { createCampaignsRepo } from '../db/campaigns-repo.js';
 import { createLeadsRepo, VALID_STAGES } from '../db/leads-repo.js';
@@ -56,7 +57,7 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
   }
 
   router.get('/api/health', ({ res }) => {
-    sendJson(res, 200, { ok: true, app: 'ph-client-finder', stages: VALID_STAGES });
+    sendJson(res, 200, { ok: true, app: 'ph-client-finder', appVersion: APP_VERSION, stages: VALID_STAGES });
   });
 
   router.post('/api/shutdown', ({ req, res }) => {

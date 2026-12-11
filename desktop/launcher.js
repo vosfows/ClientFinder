@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { APP_VERSION } from '../src/config/version.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,21 +41,27 @@ export function buildBrowserArgs({ url, userDataDir, width = 1360, height = 860 
   ];
 }
 
-async function isServerHealthy(baseUrl, fetchImpl) {
+async function getServerHealth(baseUrl, fetchImpl) {
   try {
     const res = await fetchImpl(`${baseUrl}/api/health`);
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = await res.json().catch(() => null);
-    return Boolean(data?.ok);
+    return data?.ok ? data : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export async function waitForHealth(baseUrl, { fetchImpl = globalThis.fetch, timeoutMs = 8000, intervalMs = 150 } = {}) {
+export async function waitForHealth(
+  baseUrl,
+  { fetchImpl = globalThis.fetch, timeoutMs = 8000, intervalMs = 150, expectedAppVersion = null } = {}
+) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
-    if (await isServerHealthy(baseUrl, fetchImpl)) return true;
+    const health = await getServerHealth(baseUrl, fetchImpl);
+    if (health && (!expectedAppVersion || health.appVersion === expectedAppVersion)) {
+      return true;
+    }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   return false;
@@ -62,6 +69,7 @@ export async function waitForHealth(baseUrl, { fetchImpl = globalThis.fetch, tim
 
 export async function launchDesktopApp({
   port = Number(process.env.PORT || 3456),
+  expectedAppVersion = null,
   projectRoot = DEFAULT_PROJECT_ROOT,
   fetchImpl = globalThis.fetch,
   spawnImpl = spawn,
@@ -74,8 +82,21 @@ export async function launchDesktopApp({
   let serverChild = null;
   let logFd = null;
 
-  const alreadyRunning = await isServerHealthy(baseUrl, fetchImpl);
-  if (!alreadyRunning) {
+  let health = await getServerHealth(baseUrl, fetchImpl);
+  if (health && expectedAppVersion && health.appVersion !== expectedAppVersion) {
+    try {
+      await fetchImpl(`${baseUrl}/api/shutdown`, { method: 'POST' });
+    } catch {
+      // ignore if older server lacked /api/shutdown
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    health = await getServerHealth(baseUrl, fetchImpl);
+    if (health && health.appVersion !== expectedAppVersion) {
+      health = null;
+    }
+  }
+
+  if (!health) {
     const dataDir = path.join(projectRoot, 'data');
     let stdio = 'ignore';
     try {
@@ -101,6 +122,7 @@ export async function launchDesktopApp({
       fetchImpl,
       timeoutMs: healthTimeoutMs,
       intervalMs: healthPollMs,
+      expectedAppVersion,
     });
     if (!healthy) {
       try {
@@ -180,7 +202,7 @@ export async function launchDesktopApp({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  launchDesktopApp().catch((err) => {
+  launchDesktopApp({ expectedAppVersion: APP_VERSION }).catch((err) => {
     const logPath = path.join(DEFAULT_PROJECT_ROOT, 'data', 'launcher-error.log');
     try {
       fs.mkdirSync(path.dirname(logPath), { recursive: true });

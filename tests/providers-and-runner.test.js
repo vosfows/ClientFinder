@@ -294,3 +294,52 @@ test('discoverOpenStreetMap falls back to Nominatim POI search when all Overpass
   assert.equal(res.leads[0].phone_raw, '09178887766');
   assert.equal(res.leads[0].facebook_url, 'https://facebook.com/fallbackhair');
 });
+
+test('discoverOpenStreetMap falls back to Photon + OSM v0.6 node enrichment on Overpass 502 and filters generic names', async () => {
+  const { discoverOpenStreetMap } = await import('../src/providers/openstreetmap.js');
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('nominatim.openstreetmap.org')) {
+      return new Response(JSON.stringify([{ lat: '14.5568', lon: '121.0211' }]), { status: 200 });
+    }
+    if (s.includes('photon.komoot.io')) {
+      return new Response(
+        JSON.stringify({
+          features: [
+            {
+              geometry: { coordinates: [121.02, 14.55] },
+              properties: { osm_type: 'N', osm_id: 1001, name: 'SALON', city: 'Makati' },
+            },
+            {
+              geometry: { coordinates: [121.021, 14.556] },
+              properties: { osm_type: 'N', osm_id: 1002, name: 'Myxcutz Salon', street: 'Ayala Ave', city: 'Makati' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (s.includes('api.openstreetmap.org/api/0.6/nodes.json')) {
+      return new Response(
+        JSON.stringify({
+          elements: [
+            {
+              id: 1002,
+              lat: 14.556,
+              lon: 121.021,
+              tags: { name: 'Myxcutz Salon', shop: 'hairdresser', phone: '09175551234', 'contact:facebook': 'https://facebook.com/myxcutz' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response('Bad Gateway', { status: 502 });
+  };
+
+  const res = await discoverOpenStreetMap({ niche: 'salon', location: 'Makati', fetchImpl: mockFetch });
+  assert.equal(res.leads.length, 1);
+  assert.equal(res.leads[0].name, 'Myxcutz Salon');
+  assert.equal(res.leads[0].phone_raw, '09175551234');
+  assert.equal(res.leads[0].facebook_url, 'https://facebook.com/myxcutz');
+});

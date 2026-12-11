@@ -154,3 +154,53 @@ test('launchDesktopApp reuses already-running server and does not shut it down o
   assert.equal(shutdownHit, false);
   assert.equal(spawned.length, 1);
 });
+
+test('launchDesktopApp restarts a stale server when /api/health reports an older appVersion', async () => {
+  let version = '1.0.0';
+  let shutdownCalled = false;
+  let serverSpawned = false;
+
+  const mockFetch = async (url, opts) => {
+    if (String(url).endsWith('/api/health')) {
+      return new Response(JSON.stringify({ ok: true, appVersion: version }), { status: 200 });
+    }
+    if (String(url).endsWith('/api/shutdown') && opts?.method === 'POST') {
+      shutdownCalled = true;
+      version = null;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const mockSpawn = (_cmd, args) => {
+    const child = new EventEmitter();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+    };
+    if (args.some((a) => String(a).includes('server.js'))) {
+      serverSpawned = true;
+      setTimeout(() => {
+        version = '1.2.0';
+      }, 10);
+    } else {
+      setTimeout(() => child.emit('exit', 0), 25);
+    }
+    return child;
+  };
+
+  const res = await launchDesktopApp({
+    port: 3456,
+    expectedAppVersion: '1.2.0',
+    projectRoot: 'C:\\fake\\ph-client-finder',
+    fetchImpl: mockFetch,
+    spawnImpl: mockSpawn,
+    existsSync: (p) => p.endsWith('msedge.exe'),
+    healthPollMs: 5,
+    healthTimeoutMs: 500,
+  });
+
+  assert.equal(shutdownCalled, true);
+  assert.equal(serverSpawned, true);
+  assert.equal(res.startedServer, true);
+});
