@@ -16,6 +16,7 @@ import { auditWebsite } from '../src/audit/site-auditor.js';
 import { scoreLead, mergePageSpeedFindings } from '../src/audit/scorer.js';
 import { analyzeWebsiteWithAi } from '../src/audit/ai-analyzer.js';
 import { generateOutreachPitches } from '../src/outreach/pitch-generator.js';
+import { createAppServer } from '../src/server/server.js';
 import { APP_VERSION } from '../src/config/version.js';
 
 test('openDatabase migrates v2.2 campaign intent_query and lead intent/pagespeed columns idempotently, persists savePageSpeedResult, and filters intent=actively_looking', () => {
@@ -458,4 +459,169 @@ test('ai-analyzer and pitch-generator output recommended_service and reference a
   });
   assert.doesNotMatch(tlPitch.email_body, /wala pa kayong sariling website/i);
   assert.match(tlPitch.email_body, /post|developer|project/i);
+});
+
+test('v2.2 API supports POST /api/leads/:id/pagespeed, rejects ineligible statuses, filters intent=actively_looking, exports v2.2 CSV columns, and masks pagespeed_api_key (Review Focus #3 & #5)', async () => {
+  let psCalls = 0;
+  const app = createAppServer({
+    dbPath: ':memory:',
+    auditImpl: async ({ websiteUrl }) => {
+      if (!websiteUrl) return { websiteStatus: 'missing', extractedContacts: {} };
+      if (websiteUrl.includes('blocked.ph')) return { websiteStatus: 'audit_blocked', extractedContacts: {} };
+      if (websiteUrl.includes('pdf.ph')) return { websiteStatus: 'live', isPdfOrFileOnly: true, extractedContacts: {} };
+      return {
+        websiteStatus: 'live',
+        finalUrl: websiteUrl,
+        isHttps: true,
+        isPdfOrFileOnly: false,
+        inspection: { hasViewport: true, isStaleCopyright: false, hasNicheCta: true, hasPricing: true },
+        extractedContacts: { email: 'owner@livebiz.ph' },
+      };
+    },
+    pagespeedImpl: async ({ apiKey }) => {
+      psCalls++;
+      return { ok: true, mobileScore: 32, seoScore: 58, auditedAt: '2026-12-12T04:30:00Z', usedKey: Boolean(apiKey) };
+    },
+  });
+
+  try {
+    // 1) Masked pagespeed_api_key
+    const saved = (
+      await app.inject({
+        method: 'PATCH',
+        url: '/api/settings',
+        body: { pagespeed_api_key: 'ps-secret-xyz' },
+      })
+    ).json();
+    assert.equal(saved.settings.pagespeed_api_key, '');
+    assert.equal(saved.settings.has_pagespeed_key, true);
+
+    const cleared = (
+      await app.inject({
+        method: 'PATCH',
+        url: '/api/settings',
+        body: { clear_pagespeed_api_key: true },
+      })
+    ).json();
+    assert.equal(cleared.settings.has_pagespeed_key, false);
+
+    // 2) Missing and PDF-only leads rejected with 400
+    const missingLead = (
+      await app.inject({ method: 'POST', url: '/api/leads', body: { name: 'No Site Shop', niche: 'salon', city: 'Makati' } })
+    ).json().lead;
+    const missingPs = await app.inject({ method: 'POST', url: `/api/leads/${missingLead.id}/pagespeed`, body: {} });
+    assert.equal(missingPs.status, 400);
+
+    const pdfLead = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/leads',
+        body: { name: 'PDF Menu Cafe', niche: 'coffee_shop', city: 'Makati', website_url: 'https://pdf.ph' },
+      })
+    ).json().lead;
+    const pdfPs = await app.inject({ method: 'POST', url: `/api/leads/${pdfLead.id}/pagespeed`, body: {} });
+    assert.equal(pdfPs.status, 400);
+
+    // 3) Live site PageSpeed succeeds, updates score, and survives subsequent Re-Audit
+    const liveLead = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/leads',
+        body: { name: 'Live Salon PH', niche: 'salon', city: 'Makati', website_url: 'https://livebiz.ph' },
+      })
+    ).json().lead;
+    const baseScore = liveLead.score;
+
+    const psRes = await app.inject({ method: 'POST', url: `/api/leads/${liveLead.id}/pagespeed`, body: {} });
+    assert.equal(psRes.status, 200);
+    const psBody = psRes.json();
+    assert.equal(psBody.lead.pagespeed_mobile, 32);
+    assert.equal(psBody.lead.pagespeed_seo, 58);
+    assert.equal(psBody.lead.score, baseScore + 23);
+
+    const reaudited = (await app.inject({ method: 'POST', url: `/api/leads/${liveLead.id}/audit`, body: {} })).json().lead;
+    assert.equal(reaudited.score, psBody.lead.score);
+    assert.equal(reaudited.pagespeed_mobile, 32);
+
+    // 4) audit_blocked site PageSpeed also survives Re-Audit
+    const blockedLead = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/leads',
+        body: { name: 'Blocked Clinic PH', niche: 'dental', city: 'Makati', website_url: 'https://blocked.ph', rating: 4.8, review_count: 60, phone_raw: '09171234567' },
+      })
+    ).json().lead;
+    const blockedPs = (await app.inject({ method: 'POST', url: `/api/leads/${blockedLead.id}/pagespeed`, body: {} })).json().lead;
+    assert.equal(blockedPs.pagespeed_mobile, 32);
+    assert.equal(blockedPs.score, 43);
+    const blockedReaudit = (await app.inject({ method: 'POST', url: `/api/leads/${blockedLead.id}/audit`, body: {} })).json().lead;
+    assert.equal(blockedReaudit.score, 43);
+    assert.equal(psCalls, 2);
+
+    // 5) Intent filter + v2.2 CSV export columns
+    const leadsRepo = createLeadsRepo(app.db);
+    leadsRepo.upsertOrEnrichLead({
+      name: 'Seeking CRM Corp',
+      niche: 'local_service',
+      city: 'BGC',
+      source_provider: 'serper_web',
+      external_id: 'https://seekingcrm.ph/rfp',
+      lead_intent: 'actively_looking',
+      source_url: 'https://seekingcrm.ph/rfp',
+      source_snippet: 'Need custom CRM developer in PH.',
+    });
+    const intentFiltered = (await app.inject({ method: 'GET', url: '/api/leads?intent=actively_looking' })).json();
+    assert.equal(intentFiltered.leads.length, 1);
+    assert.equal(intentFiltered.leads[0].name, 'Seeking CRM Corp');
+
+    const csv = (await app.inject({ method: 'GET', url: '/api/leads/export.csv' })).text();
+    assert.match(csv, /lead_intent/);
+    assert.match(csv, /source_url/);
+    assert.match(csv, /pagespeed_mobile/);
+    assert.match(csv, /pagespeed_seo/);
+    assert.match(csv, /Seeking CRM Corp/);
+  } finally {
+    await app.close();
+  }
+});
+
+test('v2.2 Minimal Bento UI wires PageSpeed gauges, Intent Source Card, Recommended Service, Actively Looking chip/filter, serper_web + intent_query, and masked pagespeed_api_key (Review Focus #5)', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+
+  for (const token of [
+    'data-preset="actively_looking"',
+    'filterIntent',
+    'value="serper_web"',
+    'name="intent_query"',
+    'name="pagespeed_api_key"',
+    'clear_pagespeed_api_key',
+    'badgePageSpeed',
+  ]) {
+    assert.ok(html.includes(token), `index.html missing ${token}`);
+  }
+
+  for (const token of ['.pagespeed-gauges', '.ps-ring', '.ps-good', '.ps-mid', '.ps-poor', '.rec-service-box', '.intent-card']) {
+    assert.ok(css.includes(token), `styles.css missing ${token}`);
+  }
+
+  for (const token of [
+    'btnRunPageSpeed',
+    'pagespeed-gauges',
+    'recommended_service',
+    'safeHref(lead.source_url)',
+    'lead.source_snippet',
+    'actively_looking',
+    'filterIntent',
+    'intent_query',
+    'badgePageSpeed',
+    '/pagespeed',
+  ]) {
+    assert.ok(js.includes(token), `app.js missing ${token}`);
+  }
+
+  const psBlock = js.slice(js.indexOf("getElementById('btnRunPageSpeed')"), js.indexOf("getElementById('btnRunPageSpeed')") + 900);
+  assert.match(psBlock, /origHtml/, 'btnRunPageSpeed must snapshot origHtml');
+  assert.match(psBlock, /btn\.innerHTML\s*=\s*origHtml/, 'btnRunPageSpeed must restore origHtml in finally');
 });

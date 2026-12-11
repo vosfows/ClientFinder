@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openDatabase } from '../db/database.js';
 import { createSettingsRepo } from '../db/settings-repo.js';
 import { auditWebsite } from '../audit/site-auditor.js';
+import { runPageSpeedAudit } from '../audit/pagespeed.js';
 import { runFollowupCycle } from '../services/followup-engine.js';
 import { createRouter, sendJson, sendText, serveStatic } from './router.js';
 import { registerApiRoutes } from './api-routes.js';
@@ -27,13 +28,14 @@ export function createAppServer({
   publicDir = path.join(PROJECT_ROOT, 'public'),
   fetchImpl = globalThis.fetch,
   auditImpl = auditWebsite,
+  pagespeedImpl = runPageSpeedAudit,
   onShutdown = null,
   mailDeps = {},
   enableBackgroundFollowups = false,
 } = {}) {
   const db = openDatabase(dbPath);
   const router = createRouter();
-  registerApiRoutes(router, { db, fetchImpl, auditImpl, onShutdown, mailDeps });
+  registerApiRoutes(router, { db, fetchImpl, auditImpl, pagespeedImpl, onShutdown, mailDeps });
 
   let bgTimer = null;
   let bgRunning = false;

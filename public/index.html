@@ -145,6 +145,7 @@
             <button type="button" class="chip active" data-preset="all">All Leads</button>
             <button type="button" class="chip" data-preset="rated_no_site">★ Rated · No Site</button>
             <button type="button" class="chip" data-preset="rated">★ Rated Only</button>
+            <button type="button" class="chip" data-preset="actively_looking">⚡ Actively Looking</button>
             <button type="button" class="chip" data-preset="not_closed">Not Closed</button>
             <button type="button" class="chip" data-preset="exact_pin">Exact Pin</button>
             <button type="button" class="chip" data-preset="hot">Hot Tier</button>
@@ -210,6 +211,13 @@
                 <option value="permanently_closed">Permanently Closed</option>
               </select>
             </label>
+            <label class="filter-field">
+              <span>Buyer Intent</span>
+              <select id="filterIntent">
+                <option value="all">All Intents</option>
+                <option value="actively_looking">Actively Looking (+30)</option>
+              </select>
+            </label>
             <label class="checkbox-pill">
               <input type="checkbox" id="filterManualCheck" />
               <span>Needs Manual Check</span>
@@ -272,6 +280,7 @@
                   <select name="provider">
                     <option value="auto">Auto (Serper → Places → OSM)</option>
                     <option value="serper">Serper.dev (Google Maps)</option>
+                    <option value="serper_web">Serper Web Intent — Actively Looking (PH)</option>
                     <option value="google_places">Google Places API (New)</option>
                     <option value="openstreetmap">OpenStreetMap (Zero Key)</option>
                   </select>
@@ -295,6 +304,11 @@
                   <input type="number" name="max_api_calls_per_run" value="3" min="1" max="10" />
                 </label>
               </div>
+              <label>
+                <span>Intent Search Query (optional — for Web Intent campaigns)</span>
+                <input name="intent_query" placeholder='e.g., "looking for custom CRM developer" OR "WordPress developer"' />
+                <small class="xs muted">Leave blank to use smart PH buyer-intent phrases for the selected niche.</small>
+              </label>
               <label class="checkbox-inline">
                 <input type="checkbox" name="rated_only" />
                 <span>
@@ -610,6 +624,12 @@
                   <input name="quota_google_places" type="number" min="0" />
                 </label>
               </div>
+
+              <label>
+                <span class="label-row">Google PageSpeed Insights API Key (optional) <em id="badgePageSpeed" class="key-badge"></em></span>
+                <input name="pagespeed_api_key" type="password" placeholder="Optional free Google key for higher daily PageSpeed limits" autocomplete="off" />
+                <small class="muted xs">PageSpeed works without a key at low volume. Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_pagespeed_api_key" /> Clear</label></small>
+              </label>
 
               <hr class="sep" />
               <h2>AI Critique, Outreach &amp; Proposal Keys</h2>

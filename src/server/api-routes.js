@@ -4,7 +4,8 @@ import { createSettingsRepo } from '../db/settings-repo.js';
 import { createCampaignsRepo } from '../db/campaigns-repo.js';
 import { createLeadsRepo, VALID_STAGES } from '../db/leads-repo.js';
 import { auditWebsite } from '../audit/site-auditor.js';
-import { scoreLead } from '../audit/scorer.js';
+import { scoreLead, mergePageSpeedFindings } from '../audit/scorer.js';
+import { runPageSpeedAudit } from '../audit/pagespeed.js';
 import { analyzeWebsiteWithAi } from '../audit/ai-analyzer.js';
 import { runCampaign } from '../services/campaign-runner.js';
 import { generateOutreachPitches } from '../outreach/pitch-generator.js';
@@ -20,6 +21,7 @@ import { readJsonBody, sendJson, sendText } from './router.js';
 const SECRET_SETTINGS_KEYS = [
   'serper_api_key',
   'google_places_api_key',
+  'pagespeed_api_key',
   'gemini_api_key',
   'openai_api_key',
   'smtp_pass',
@@ -30,6 +32,7 @@ function sanitizeSettingsForClient(settings) {
   const safe = { ...settings };
   safe.has_serper_key = Boolean(settings.serper_api_key);
   safe.has_google_places_key = Boolean(settings.google_places_api_key);
+  safe.has_pagespeed_key = Boolean(settings.pagespeed_api_key);
   safe.has_gemini_key = Boolean(settings.gemini_api_key);
   safe.has_openai_key = Boolean(settings.openai_api_key);
   safe.has_smtp_pass = Boolean(settings.smtp_pass);
@@ -48,7 +51,7 @@ function isLocalHostHeader(hostHeader) {
 
 export function registerApiRoutes(
   router,
-  { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite, onShutdown = null, mailDeps = {} }
+  { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite, pagespeedImpl = runPageSpeedAudit, onShutdown = null, mailDeps = {} }
 ) {
   const settingsRepo = createSettingsRepo(db);
   const campaignsRepo = createCampaignsRepo(db);
@@ -130,6 +133,7 @@ export function registerApiRoutes(
       maps: query.get('maps') || undefined,
       geo: query.get('geo') || undefined,
       status: query.get('status') || undefined,
+      intent: query.get('intent') || undefined,
       q: query.get('q') || undefined,
       limit: query.get('limit') ? Number(query.get('limit')) : undefined,
     });
@@ -145,6 +149,7 @@ export function registerApiRoutes(
       maps: query.get('maps') || undefined,
       geo: query.get('geo') || undefined,
       status: query.get('status') || undefined,
+      intent: query.get('intent') || undefined,
       q: query.get('q') || undefined,
       limit: 500,
     });
@@ -157,8 +162,12 @@ export function registerApiRoutes(
       stage: l.stage,
       tier: l.tier,
       score: l.score,
+      lead_intent: l.lead_intent || '',
+      source_url: l.source_url || '',
       website_status: l.website_status,
       website_url: l.website_url || '',
+      pagespeed_mobile: l.pagespeed_mobile ?? '',
+      pagespeed_seo: l.pagespeed_seo ?? '',
       phone: l.phone_display || l.phone_raw || '',
       whatsapp_url: l.wa_me_url || '',
       email: l.email || '',
@@ -180,8 +189,12 @@ export function registerApiRoutes(
       'stage',
       'tier',
       'score',
+      'lead_intent',
+      'source_url',
       'website_status',
       'website_url',
+      'pagespeed_mobile',
+      'pagespeed_seo',
       'phone',
       'whatsapp_url',
       'email',
@@ -328,6 +341,44 @@ export function registerApiRoutes(
     if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
     const updated = await auditAndSaveLead(lead, { runAiIfKeyed: true });
     sendJson(res, 200, { lead: updated });
+  });
+
+  router.post('/api/leads/:id/pagespeed', async ({ res, params }) => {
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const isPdfOnly = (lead.audit_findings || []).some((f) => f.code === 'pdf_only_site');
+    const eligibleStatus = (lead.website_status === 'live' && !isPdfOnly) || lead.website_status === 'audit_blocked';
+    if (!lead.website_url || !eligibleStatus) {
+      return sendJson(res, 400, {
+        error: 'PageSpeed Insights requires a live or WAF-protected owned website URL (not missing, social-only, unreachable, or PDF-only).',
+      });
+    }
+    const settings = settingsRepo.getSettings();
+    const ps = await pagespeedImpl({
+      url: lead.final_url || lead.website_url,
+      apiKey: settings.pagespeed_api_key || '',
+      fetchImpl,
+    });
+    if (!ps.ok) {
+      return sendJson(res, ps.status === 429 ? 429 : 502, { error: ps.error || 'PageSpeed Insights audit failed' });
+    }
+    const rescored = mergePageSpeedFindings({
+      lead,
+      mobileScore: ps.mobileScore,
+      seoScore: ps.seoScore,
+    });
+    const updated = leadsRepo.savePageSpeedResult(
+      lead.id,
+      {
+        pagespeed_mobile: ps.mobileScore,
+        pagespeed_seo: ps.seoScore,
+        score: rescored.score,
+        tier: rescored.tier,
+        audit_findings: rescored.audit_findings,
+      },
+      ps.auditedAt
+    );
+    sendJson(res, 200, { pagespeed: ps, lead: updated });
   });
 
   router.post('/api/leads/:id/analyze', async ({ res, params }) => {

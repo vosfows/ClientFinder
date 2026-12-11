@@ -331,6 +331,7 @@ function resetLeadFilters() {
   document.getElementById('filterMaps').value = 'all';
   document.getElementById('filterGeo').value = 'all';
   document.getElementById('filterStatus').value = 'all';
+  document.getElementById('filterIntent').value = 'all';
   document.getElementById('filterManualCheck').checked = false;
   syncFilterChips();
 }
@@ -344,6 +345,7 @@ function getLeadFilterState() {
     maps: document.getElementById('filterMaps').value,
     geo: document.getElementById('filterGeo').value,
     status: document.getElementById('filterStatus').value,
+    intent: document.getElementById('filterIntent').value,
     manual: document.getElementById('filterManualCheck').checked,
   };
 }
@@ -357,6 +359,7 @@ function syncFilterChips() {
     f.maps !== 'all',
     f.geo !== 'all',
     f.status !== 'all',
+    f.intent !== 'all',
     f.manual,
   ].filter(Boolean).length;
   const hasAny = activeCount > 0 || Boolean(f.q);
@@ -375,6 +378,7 @@ function syncFilterChips() {
     if (p === 'all') on = !hasAny;
     else if (p === 'rated_no_site') on = f.maps === 'rated_no_site' && f.status === 'not_closed';
     else if (p === 'rated') on = f.maps === 'rated';
+    else if (p === 'actively_looking') on = f.intent === 'actively_looking';
     else if (p === 'not_closed') on = f.status === 'not_closed';
     else if (p === 'exact_pin') on = f.geo === 'ok';
     else if (p === 'hot') on = f.tier === 'Hot';
@@ -393,6 +397,8 @@ function applyFilterPreset(preset) {
     document.getElementById('filterStatus').value = already ? 'all' : 'not_closed';
   } else if (preset === 'rated') {
     document.getElementById('filterMaps').value = f.maps === 'rated' ? 'all' : 'rated';
+  } else if (preset === 'actively_looking') {
+    document.getElementById('filterIntent').value = f.intent === 'actively_looking' ? 'all' : 'actively_looking';
   } else if (preset === 'not_closed') {
     document.getElementById('filterStatus').value = f.status === 'not_closed' ? 'all' : 'not_closed';
   } else if (preset === 'exact_pin') {
@@ -418,6 +424,7 @@ async function loadLeads() {
   if (f.maps !== 'all') params.set('maps', f.maps);
   if (f.geo !== 'all') params.set('geo', f.geo);
   if (f.status !== 'all') params.set('status', f.status);
+  if (f.intent !== 'all') params.set('intent', f.intent);
 
   document.getElementById('btnExportCsv').href = `/api/leads/export.csv?${params.toString()}`;
   const { leads } = await api(`/api/leads?${params.toString()}`);
@@ -466,14 +473,20 @@ async function loadLeads() {
             </div>
           </td>
           <td>
-            <div style="font-weight:700;">${esc(l.name)}</div>
+            <div style="font-weight:700;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span>${esc(l.name)}</span>
+              ${l.lead_intent === 'actively_looking' ? '<span class="badge badge-active">⚡ Actively Looking</span>' : ''}
+            </div>
             <div class="muted xs" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:3px;">
               <span>${esc(l.niche)} · ${esc(l.city || 'PH')} · ${esc(formatRatingSummary(l))}</span>
               ${geoBadge(l)}
             </div>
           </td>
           <td>
-            <span class="badge ${l.website_status === 'missing' || l.website_status === 'social_only' ? 'badge-Hot' : 'badge-stage'}">${esc(l.website_status)}</span>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+              <span class="badge ${l.website_status === 'missing' || l.website_status === 'social_only' ? 'badge-Hot' : 'badge-stage'}">${esc(l.website_status)}</span>
+              ${l.pagespeed_mobile != null ? `<span class="badge ${l.pagespeed_mobile < 50 ? 'badge-Hot' : l.pagespeed_mobile < 90 ? 'badge-Warm' : 'badge-active'}" title="Google PageSpeed Mobile">Mob ${esc(l.pagespeed_mobile)}</span>` : ''}
+            </div>
             <div class="muted xs" style="margin-top:4px;">
               ${webHref ? `<a href="${esc(webHref)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">${esc(shortHost(webHref))}</a>` : 'No website listed'}
             </div>
@@ -519,6 +532,21 @@ async function openLeadDrawer(id) {
   document.getElementById('leadDrawerBackdrop').classList.add('open');
 }
 
+function renderPsGauge(label, score) {
+  const num = score != null && Number.isFinite(Number(score)) ? Math.max(0, Math.min(100, Math.round(Number(score)))) : null;
+  const cls = num == null ? '' : num >= 90 ? 'ps-good' : num >= 50 ? 'ps-mid' : 'ps-poor';
+  const statusText = num == null ? 'Not run yet' : num >= 90 ? 'Fast' : num >= 50 ? 'Needs work' : 'Poor';
+  return `
+    <div class="ps-gauge">
+      <div class="ps-ring ${cls}" style="--ps:${num ?? 0}"><span class="ps-ring-inner">${num ?? '—'}</span></div>
+      <div>
+        <div style="font-weight:700;font-size:12.5px;">${esc(label)}</div>
+        <div class="xs muted">${esc(statusText)}${num != null ? ' · /100' : ''}</div>
+      </div>
+    </div>
+  `;
+}
+
 function renderLeadDrawer(lead) {
   document.getElementById('drawerScoreRing').innerHTML = scoreRingHtml(lead.score, lead.tier, 'lg');
   document.getElementById('drawerTitle').textContent = lead.name;
@@ -541,6 +569,9 @@ function renderLeadDrawer(lead) {
   const fbHref = safeHref(lead.facebook_url);
   const webHref = safeHref(lead.website_url);
   const mapsHref = safeHref(lead.google_maps_url);
+  const sourceHref = safeHref(lead.source_url);
+  const isPdfOnly = (lead.audit_findings || []).some((f) => f.code === 'pdf_only_site');
+  const canPageSpeed = Boolean(lead.website_url && ((lead.website_status === 'live' && !isPdfOnly) || lead.website_status === 'audit_blocked'));
 
   const stages = ['New', 'Contacted', 'Replied', 'Call Booked', 'Won', 'Lost', 'Skip'];
   const findingsHtml = (lead.audit_findings || []).length
@@ -617,6 +648,36 @@ function renderLeadDrawer(lead) {
 
     <!-- TAB 1: AUDIT & AI -->
     <div class="drawer-tab-panel ${activeTab === 'audit' ? 'active' : ''}" data-drawer-panel="audit">
+      ${
+        lead.lead_intent === 'actively_looking'
+          ? `<div class="intent-card">
+               <div class="outreach-head">
+                 <strong>⚡ Actively Looking for a Developer (+30)</strong>
+                 ${sourceHref ? `<a class="btn btn-secondary btn-xs" href="${esc(sourceHref)}" target="_blank" rel="noopener">${icon('external')}<span>Verify Source Post</span></a>` : ''}
+               </div>
+               ${lead.source_snippet ? `<div class="intent-snippet">${esc(lead.source_snippet)}</div>` : '<div class="xs">Verify the public request on the source link before reaching out.</div>'}
+             </div>`
+          : ''
+      }
+
+      ${
+        canPageSpeed
+          ? `<div class="drawer-section">
+               <div class="outreach-head">
+                 <div>
+                   <h3 style="margin-bottom:2px;">Google PageSpeed Insights (Mobile)</h3>
+                   <div class="xs muted">${lead.pagespeed_audited_at ? `Last checked ${esc(lead.pagespeed_audited_at.slice(0, 16).replace('T', ' '))}` : 'Run Google Lighthouse to measure real Mobile speed & SEO scores'}</div>
+                 </div>
+                 <button class="btn btn-secondary btn-sm" id="btnRunPageSpeed">${icon('bolt')}<span>${lead.pagespeed_mobile != null ? 'Re-Run PageSpeed' : 'Run PageSpeed Audit'}</span></button>
+               </div>
+               <div class="pagespeed-gauges">
+                 ${renderPsGauge('Mobile Performance', lead.pagespeed_mobile)}
+                 ${renderPsGauge('SEO Performance', lead.pagespeed_seo)}
+               </div>
+             </div>`
+          : ''
+      }
+
       <div class="drawer-section">
         <div class="outreach-head">
           <h3>Website Audit &amp; AI Critique (${esc(lead.website_status)})</h3>
@@ -626,7 +687,8 @@ function renderLeadDrawer(lead) {
         ${
           ai
             ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);font-size:13px;">
-                 <div><strong>AI Critique (${esc(ai.source)}):</strong> ${esc(ai.design_assessment)}</div>
+                 ${ai.recommended_service ? `<div class="rec-service-box"><strong>Recommended Service:</strong> ${esc(ai.recommended_service)}</div>` : ''}
+                 <div style="margin-top:10px;"><strong>AI Critique (${esc(ai.source)}):</strong> ${esc(ai.design_assessment)}</div>
                  <div style="margin-top:8px;"><strong>Missing Features:</strong></div>
                  <ul class="bullet-list">${(ai.missing_features || []).map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
                  <div style="margin-top:8px;"><strong>Sales Angle:</strong> ${esc(ai.sales_opportunity)}</div>
@@ -809,6 +871,30 @@ function renderLeadDrawer(lead) {
     toast(`Updated score: ${res.lead.tier} (${res.lead.score})`, 3000, 'success');
     refreshActiveView();
   });
+
+  document.getElementById('btnRunPageSpeed')?.addEventListener(
+    'click',
+    runSafe(async (e) => {
+      const btn = e.currentTarget;
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.textContent = 'Running PageSpeed...';
+      try {
+        const res = await api(`/api/leads/${lead.id}/pagespeed`, { method: 'POST', body: JSON.stringify({}) });
+        state.currentLead = res.lead;
+        renderLeadDrawer(res.lead);
+        toast(
+          `PageSpeed ready: Mobile ${res.pagespeed.mobileScore ?? '—'}/100 · SEO ${res.pagespeed.seoScore ?? '—'}/100`,
+          3800,
+          'success'
+        );
+        refreshActiveView();
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    })
+  );
 
   document.getElementById('btnAnalyzeSite').onclick = runSafe(async (e) => {
     const btn = e.currentTarget;
@@ -1084,6 +1170,7 @@ function startEditCampaign(campaign) {
   form.elements.namedItem('provider').value = campaign.provider;
   form.elements.namedItem('min_rating').value = campaign.min_rating;
   form.elements.namedItem('min_reviews').value = campaign.min_reviews;
+  form.elements.namedItem('intent_query').value = campaign.intent_query || '';
   form.elements.namedItem('rated_only').checked = Boolean(campaign.rated_only);
   form.elements.namedItem('max_results_per_run').value = campaign.max_results_per_run;
   form.elements.namedItem('max_api_calls_per_run').value = campaign.max_api_calls_per_run;
@@ -1118,12 +1205,13 @@ async function loadCampaigns() {
             <span>${esc(c.name)}</span>
             <span class="badge badge-${esc(c.status)}">${esc(c.status)}</span>
             <span class="badge badge-stage">${esc(c.provider)}</span>
+            ${c.provider === 'serper_web' ? '<span class="badge badge-active">⚡ Web Intent</span>' : ''}
             ${c.rated_only ? '<span class="badge badge-accent">★ Rated Only</span>' : ''}
             ${c.min_rating > 0 ? `<span class="badge badge-stage">★ ${esc(c.min_rating)}+</span>` : ''}
             ${c.min_reviews > 0 ? `<span class="badge badge-stage">${esc(c.min_reviews)}+ rev</span>` : ''}
           </div>
           <div class="lead-meta">
-            Niche: ${esc(c.niche)} · Areas (${c.locations.length}): ${esc(c.locations.join(', '))}
+            Niche: ${esc(c.niche)} · Areas (${c.locations.length}): ${esc(c.locations.join(', '))}${c.intent_query ? ` · Query: "${esc(c.intent_query)}"` : ''}
           </div>
           <div class="campaign-progress">
             <div class="xs muted" style="display:flex;justify-content:space-between;">
@@ -1196,6 +1284,7 @@ async function loadSettings() {
   };
   setBadge('badgeSerper', settings.has_serper_key);
   setBadge('badgePlaces', settings.has_google_places_key);
+  setBadge('badgePageSpeed', settings.has_pagespeed_key);
   setBadge('badgeGemini', settings.has_gemini_key);
   setBadge('badgeOpenai', settings.has_openai_key);
   setBadge('badgeSmtpPass', settings.has_smtp_pass);
@@ -1338,7 +1427,7 @@ function bindEvents() {
     loadLeads().catch((e) => toast(e.message, 4000, 'error'));
   };
 
-  ['filterSearch', 'filterStage', 'filterTier', 'filterNiche', 'filterMaps', 'filterGeo', 'filterStatus', 'filterManualCheck'].forEach((id) => {
+  ['filterSearch', 'filterStage', 'filterTier', 'filterNiche', 'filterMaps', 'filterGeo', 'filterStatus', 'filterIntent', 'filterManualCheck'].forEach((id) => {
     document.getElementById(id).addEventListener(id === 'filterSearch' ? 'input' : 'change', () => {
       loadLeads().catch((e) => toast(e.message, 4000, 'error'));
     });
@@ -1417,6 +1506,7 @@ function bindEvents() {
       provider: fd.get('provider'),
       min_rating: Number(fd.get('min_rating') || 0),
       min_reviews: Number(fd.get('min_reviews') || 0),
+      intent_query: String(fd.get('intent_query') || '').trim(),
       rated_only: fd.get('rated_only') === 'on',
       max_results_per_run: Number(fd.get('max_results_per_run') || 20),
       max_api_calls_per_run: Number(fd.get('max_api_calls_per_run') || 3),
