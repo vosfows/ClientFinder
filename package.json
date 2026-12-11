@@ -1,0 +1,14 @@
+{
+  "name": "ph-client-finder",
+  "version": "1.0.0",
+  "description": "Local AI-assisted lead finder, website auditor, PH outreach drafter, mockup exporter, and CRM for Philippine SMB web development.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server/server.js",
+    "cli": "node src/cli.js",
+    "test": "node --test tests/*.test.js"
+  }
+}
