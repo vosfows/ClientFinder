@@ -812,6 +812,7 @@ function renderLeadDrawer(lead) {
 
   document.getElementById('btnAnalyzeSite').onclick = runSafe(async (e) => {
     const btn = e.currentTarget;
+    const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = 'Analyzing...';
     try {
@@ -821,7 +822,7 @@ function renderLeadDrawer(lead) {
       toast(`Website analysis ready (${res.analysis.source})`, 3000, 'success');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Re-Run AI Critique';
+      btn.innerHTML = origHtml;
     }
   });
 
@@ -841,6 +842,7 @@ function renderLeadDrawer(lead) {
     'click',
     runSafe(async (e) => {
       const btn = e.currentTarget;
+      const origHtml = btn.innerHTML;
       const step = lead.email_sequence_enabled ? Math.min(2, Number(lead.followup_count || 0) + 1) : 0;
       const label = step === 0 ? 'initial outreach email' : `follow-up #${step} email`;
       if (!confirm(`Send ${label} to ${lead.email} now via Gmail SMTP?`)) return;
@@ -857,6 +859,7 @@ function renderLeadDrawer(lead) {
         refreshActiveView();
       } finally {
         btn.disabled = false;
+        btn.innerHTML = origHtml;
       }
     })
   );
@@ -879,6 +882,7 @@ function renderLeadDrawer(lead) {
 
   document.getElementById('btnGenerateProposal').onclick = runSafe(async (e) => {
     const btn = e.currentTarget;
+    const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = 'Building...';
     try {
@@ -888,7 +892,7 @@ function renderLeadDrawer(lead) {
       toast(`Call-Prep & Proposal Brief ready (${res.brief.source})`, 3000, 'success');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Regenerate Brief';
+      btn.innerHTML = origHtml;
     }
   });
 
@@ -1477,7 +1481,23 @@ function bindEvents() {
 
   document.getElementById('settingsForm').onsubmit = async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
+    const form = e.target;
+    const invalidField = Array.from(form.elements).find(
+      (el) => typeof el.checkValidity === 'function' && el.willValidate && !el.checkValidity()
+    );
+    if (invalidField) {
+      const pane = invalidField.closest('[data-settings-pane]');
+      if (pane?.dataset?.settingsPane) {
+        switchSettingsTab(pane.dataset.settingsPane);
+      }
+      invalidField.focus();
+      if (typeof invalidField.reportValidity === 'function') {
+        invalidField.reportValidity();
+      }
+      toast(invalidField.validationMessage || 'Please fix the highlighted setting before saving.', 4500, 'error');
+      return;
+    }
+    const fd = new FormData(form);
     const payload = {
       auto_send_initial: document.getElementById('chkAutoSendInitial')?.checked ? '1' : '0',
     };

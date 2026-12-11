@@ -143,3 +143,26 @@ test('server serves Minimal Bento static assets (/ui-icons.js, /styles.css, /app
     await app.close();
   }
 });
+
+test('hidden Settings tab validation switches to invalid pane and drawer action buttons restore original HTML on failure (Review Important #1 & Minor #1)', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+
+  assert.match(html, /<form[^>]*id="settingsForm"[^>]*novalidate/i, '#settingsForm must use novalidate so hidden tabs never silently block submit');
+  assert.match(js, /checkValidity\(\)/, 'settingsForm submit handler must validate fields across hidden tabs');
+  assert.match(js, /reportValidity\(\)/, 'settingsForm submit handler must report validity after switching to invalid tab');
+  assert.match(js, /closest\('\[data-settings-pane\]'\)/, 'settingsForm submit handler must locate owning settings pane');
+
+  // Drawer action buttons must restore original HTML/icon in finally on failure
+  const sendBlock = js.slice(js.indexOf("getElementById('btnSendDirectEmail')"), js.indexOf("getElementById('drawerBookCallForm')"));
+  assert.match(sendBlock, /origHtml/, 'btnSendDirectEmail must snapshot origHtml');
+  assert.match(sendBlock, /btn\.innerHTML\s*=\s*origHtml/, 'btnSendDirectEmail must restore origHtml in finally');
+
+  const analyzeBlock = js.slice(js.indexOf("getElementById('btnAnalyzeSite')"), js.indexOf("getElementById('btnMarkOptOut')"));
+  assert.match(analyzeBlock, /origHtml/, 'btnAnalyzeSite must snapshot origHtml');
+  assert.match(analyzeBlock, /btn\.innerHTML\s*=\s*origHtml/, 'btnAnalyzeSite must restore origHtml in finally');
+
+  const proposalBlock = js.slice(js.indexOf("getElementById('btnGenerateProposal')"), js.indexOf("getElementById('btnCopyProposal')"));
+  assert.match(proposalBlock, /origHtml/, 'btnGenerateProposal must snapshot origHtml');
+  assert.match(proposalBlock, /btn\.innerHTML\s*=\s*origHtml/, 'btnGenerateProposal must restore origHtml in finally');
+});

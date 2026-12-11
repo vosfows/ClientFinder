@@ -22,11 +22,17 @@ function passesCampaignFilters(candidate, campaign, provider) {
   if (campaign.rated_only && !hasPositiveRating(candidate)) {
     return false;
   }
-  if (campaign.min_rating > 0 && (candidate.rating == null || Number(candidate.rating) < campaign.min_rating)) {
-    return false;
+  if (campaign.min_rating > 0) {
+    const ratingNum = candidate.rating == null ? NaN : Number(candidate.rating);
+    if (!Number.isFinite(ratingNum) || ratingNum < campaign.min_rating) {
+      return false;
+    }
   }
-  if (campaign.min_reviews > 0 && (candidate.review_count == null || Number(candidate.review_count) < campaign.min_reviews)) {
-    return false;
+  if (campaign.min_reviews > 0) {
+    const reviewNum = candidate.review_count == null ? NaN : Number(candidate.review_count);
+    if (!Number.isFinite(reviewNum) || reviewNum < campaign.min_reviews) {
+      return false;
+    }
   }
   return true;
 }

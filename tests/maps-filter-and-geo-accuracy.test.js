@@ -753,3 +753,37 @@ test('positive-only maps filter excludes zero ratings, not_closed matches metric
     await app.close();
   }
 });
+
+test('runCampaign rejects non-numeric NaN rating/review strings when min_rating or min_reviews is set (Review Minor #3)', async () => {
+  const db = openDatabase(':memory:');
+  createSettingsRepo(db).updateSettings({ serper_api_key: 'test-key' });
+  const camp = createCampaignsRepo(db).createCampaign({
+    name: 'NaN Guard Test',
+    niche: 'salon',
+    locations: ['Makati'],
+    provider: 'serper',
+    min_rating: 4.0,
+    min_reviews: 5,
+  });
+  const mockFetch = async (url) => {
+    if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.554', lon: '121.024' }]), { status: 200 });
+    return new Response(
+      JSON.stringify({
+        places: [
+          { title: 'Bad Rating String Salon', address: '1 Ayala Ave', cid: '2001', rating: 'N/A', ratingCount: 'many', latitude: 14.554, longitude: 121.024 },
+          { title: 'Valid Rated Salon', address: '2 Ayala Ave', cid: '2002', rating: 4.7, ratingCount: 30, latitude: 14.555, longitude: 121.025 },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+  const res = await runCampaign({
+    campaignId: camp.id,
+    db,
+    fetchImpl: mockFetch,
+    auditImpl: async () => ({ websiteStatus: 'missing', extractedContacts: {} }),
+  });
+  assert.equal(res.added, 1);
+  assert.equal(res.skipped, 1);
+  db.close();
+});
