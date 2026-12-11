@@ -20,6 +20,7 @@ function hydrateCampaign(row) {
     ...row,
     locations,
     rated_only: Boolean(row.rated_only),
+    intent_query: String(row.intent_query || ''),
     schedule_enabled: Boolean(row.schedule_enabled),
   };
 }
@@ -29,10 +30,10 @@ export function createCampaignsRepo(db) {
   const selectById = db.prepare('SELECT * FROM campaigns WHERE id = ?');
   const insertCampaign = db.prepare(`
     INSERT INTO campaigns (
-      name, niche, locations_json, provider, min_rating, min_reviews, rated_only,
+      name, niche, locations_json, provider, min_rating, min_reviews, rated_only, intent_query,
       max_results_per_run, max_api_calls_per_run, schedule_enabled,
       location_index, page_offset, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'active', ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'active', ?, ?)
   `);
   const deleteStmt = db.prepare('DELETE FROM campaigns WHERE id = ?');
 
@@ -86,6 +87,7 @@ export function createCampaignsRepo(db) {
       Number(input.min_rating ?? 0),
       Math.max(0, Math.floor(Number(input.min_reviews ?? 0))),
       input.rated_only ? 1 : 0,
+      String(input.intent_query || '').trim(),
       Math.max(1, Math.min(100, Math.floor(Number(input.max_results_per_run ?? 20)))),
       Math.max(1, Math.min(10, Math.floor(Number(input.max_api_calls_per_run ?? 3)))),
       input.schedule_enabled ? 1 : 0,
@@ -115,7 +117,7 @@ export function createCampaignsRepo(db) {
     db.prepare(`
       UPDATE campaigns SET
         name = ?, niche = ?, locations_json = ?, provider = ?,
-        min_rating = ?, min_reviews = ?, rated_only = ?, max_results_per_run = ?,
+        min_rating = ?, min_reviews = ?, rated_only = ?, intent_query = ?, max_results_per_run = ?,
         max_api_calls_per_run = ?, schedule_enabled = ?, status = ?, updated_at = ?
       WHERE id = ?
     `).run(
@@ -126,6 +128,7 @@ export function createCampaignsRepo(db) {
       patch.min_rating !== undefined ? Number(patch.min_rating) : existing.min_rating,
       patch.min_reviews !== undefined ? Math.max(0, Math.floor(Number(patch.min_reviews))) : existing.min_reviews,
       patch.rated_only !== undefined ? (patch.rated_only ? 1 : 0) : existing.rated_only ? 1 : 0,
+      patch.intent_query !== undefined ? String(patch.intent_query || '').trim() : existing.intent_query,
       patch.max_results_per_run !== undefined
         ? Math.max(1, Math.min(100, Math.floor(Number(patch.max_results_per_run))))
         : existing.max_results_per_run,

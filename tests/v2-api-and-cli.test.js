@@ -35,7 +35,7 @@ test('v2 API supports AI site analysis, direct send-email, opt-out blocking, con
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/api/health' })).json();
-    assert.equal(APP_VERSION, '2.1.0');
+    assert.equal(APP_VERSION, '2.2.0');
     assert.equal(health.appVersion, APP_VERSION);
 
     // Configure mail + booking settings and confirm smtp_pass/imap_pass stay masked

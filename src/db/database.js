@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   default_language: 'english',
   serper_api_key: '',
   google_places_api_key: '',
+  pagespeed_api_key: '',
   gemini_api_key: '',
   gemini_model: 'gemini-2.5-flash',
   openai_api_key: '',
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   min_rating REAL NOT NULL DEFAULT 0,
   min_reviews INTEGER NOT NULL DEFAULT 0,
   rated_only INTEGER NOT NULL DEFAULT 0,
+  intent_query TEXT NOT NULL DEFAULT '',
   max_results_per_run INTEGER NOT NULL DEFAULT 20,
   max_api_calls_per_run INTEGER NOT NULL DEFAULT 3,
   schedule_enabled INTEGER NOT NULL DEFAULT 0,
@@ -342,11 +344,33 @@ function backfillGeoAccuracy(db, batchSize = 500) {
   }
 }
 
+const V22_LEADS_COLUMNS = [
+  ['lead_intent', 'TEXT'],
+  ['source_url', 'TEXT'],
+  ['source_snippet', 'TEXT'],
+  ['pagespeed_mobile', 'INTEGER'],
+  ['pagespeed_seo', 'INTEGER'],
+  ['pagespeed_audited_at', 'TEXT'],
+];
+
 function applyCampaignMigrations(db) {
   const existingCols = new Set(db.prepare('PRAGMA table_info(campaigns)').all().map((c) => c.name));
   if (!existingCols.has('rated_only')) {
     db.exec('ALTER TABLE campaigns ADD COLUMN rated_only INTEGER NOT NULL DEFAULT 0;');
   }
+  if (!existingCols.has('intent_query')) {
+    db.exec("ALTER TABLE campaigns ADD COLUMN intent_query TEXT NOT NULL DEFAULT '';");
+  }
+}
+
+function applyV22Migrations(db) {
+  const existingCols = new Set(db.prepare('PRAGMA table_info(leads)').all().map((c) => c.name));
+  for (const [colName, colDef] of V22_LEADS_COLUMNS) {
+    if (!existingCols.has(colName)) {
+      db.exec(`ALTER TABLE leads ADD COLUMN ${colName} ${colDef};`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_intent ON leads(lead_intent);');
 }
 
 export function openDatabase(dbPath = 'data/ph-client-finder.db') {
@@ -366,6 +390,7 @@ export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   applyCampaignMigrations(db);
   applyV2Migrations(db);
   applyGeoMigrations(db);
+  applyV22Migrations(db);
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {

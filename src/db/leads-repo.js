@@ -10,6 +10,7 @@ const TERMINAL_STAGES = new Set(['Won', 'Lost', 'Skip']);
 const PROVIDER_PRIORITY = {
   google_places: 3,
   serper: 3,
+  serper_web: 2,
   manual: 1,
   csv: 1,
   openstreetmap: 1,
@@ -134,6 +135,9 @@ export function createLeadsRepo(db) {
       geo_lng: hasCoords ? geoLng : null,
       geo_accuracy: geo.level,
       geo_accuracy_reason: geo.reasons.join('; '),
+      lead_intent: candidate.lead_intent ? String(candidate.lead_intent).trim() : null,
+      source_url: normalizeWebsiteUrl(candidate.source_url),
+      source_snippet: candidate.source_snippet ? String(candidate.source_snippet).trim().slice(0, 600) : null,
     };
   }
 
@@ -171,14 +175,14 @@ export function createLeadsRepo(db) {
             rating, review_count, phone_raw, phone_normalized, phone_display, phone_e164,
             phone_is_mobile, wa_me_url, email, facebook_url, instagram_url, tiktok_url,
             website_url, root_domain, geo_lat, geo_lng, geo_accuracy, geo_accuracy_reason,
-            business_state, created_at, updated_at
+            business_state, lead_intent, source_url, source_snippet, created_at, updated_at
           ) VALUES (
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
-            ?, ?, ?
+            ?, ?, ?, ?, ?, ?
           )
         `)
         .run(
@@ -213,6 +217,9 @@ export function createLeadsRepo(db) {
           norm.geo_accuracy,
           norm.geo_accuracy_reason,
           norm.business_state,
+          norm.lead_intent,
+          norm.source_url,
+          norm.source_snippet,
           nowIso,
           nowIso
         );
@@ -270,6 +277,9 @@ export function createLeadsRepo(db) {
       updates.geo_lat = norm.geo_lat;
       updates.geo_lng = norm.geo_lng;
     }
+    if (norm.lead_intent && !existing.lead_intent) updates.lead_intent = norm.lead_intent;
+    if (norm.source_url && !existing.source_url) updates.source_url = norm.source_url;
+    if (norm.source_snippet && !existing.source_snippet) updates.source_snippet = norm.source_snippet;
 
     const keys = Object.keys(updates);
     if (keys.length === 0) {
@@ -353,6 +363,9 @@ export function createLeadsRepo(db) {
     } else if (filters.status === 'temporarily_closed' || filters.status === 'permanently_closed') {
       where.push('business_state = ?');
       params.push(filters.status);
+    }
+    if (filters.intent === 'actively_looking') {
+      where.push("lead_intent = 'actively_looking'");
     }
     if (filters.q && String(filters.q).trim()) {
       const like = `%${String(filters.q).trim().toLowerCase()}%`;
@@ -566,6 +579,38 @@ export function createLeadsRepo(db) {
       existing.id
     );
     addActivity(existing.id, 'ai_analysis', `Completed website analysis (${analysis.source || 'local'})`, nowIso);
+    return getLead(existing.id);
+  }
+
+  function savePageSpeedResult(
+    id,
+    { pagespeed_mobile = null, pagespeed_seo = null, score, tier, audit_findings },
+    nowIso = new Date().toISOString()
+  ) {
+    const existing = selectById.get(Number(id));
+    if (!existing) return null;
+    const mob = pagespeed_mobile != null && Number.isFinite(Number(pagespeed_mobile))
+      ? Math.max(0, Math.min(100, Math.round(Number(pagespeed_mobile))))
+      : null;
+    const seo = pagespeed_seo != null && Number.isFinite(Number(pagespeed_seo))
+      ? Math.max(0, Math.min(100, Math.round(Number(pagespeed_seo))))
+      : null;
+    const nextScore = score != null ? Math.max(0, Math.min(100, Math.round(Number(score)))) : existing.score;
+    const nextTier = tier || existing.tier;
+    const nextFindingsJson = audit_findings ? JSON.stringify(audit_findings) : existing.audit_findings_json;
+
+    db.prepare(`
+      UPDATE leads
+      SET pagespeed_mobile = ?, pagespeed_seo = ?, pagespeed_audited_at = ?,
+          score = ?, tier = ?, audit_findings_json = ?, updated_at = ?
+      WHERE id = ?
+    `).run(mob, seo, nowIso, nextScore, nextTier, nextFindingsJson, nowIso, existing.id);
+    addActivity(
+      existing.id,
+      'pagespeed_audit',
+      `Google PageSpeed audited: Mobile ${mob ?? '—'}/100, SEO ${seo ?? '—'}/100`,
+      nowIso
+    );
     return getLead(existing.id);
   }
 
@@ -831,6 +876,7 @@ export function createLeadsRepo(db) {
     saveOutreachDrafts,
     saveMockup,
     saveAiAnalysis,
+    savePageSpeedResult,
     saveProposalBrief,
     markOptOut,
     markReplied,
