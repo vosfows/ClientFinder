@@ -238,3 +238,59 @@ test('runCampaign saves all leads from an already-paid API page instead of disca
   assert.equal(run.added, 3);
   assert.equal(leads.listLeads().length, 3);
 });
+
+test('discoverOpenStreetMap fails over to secondary Overpass mirror when primary returns HTTP 502', async () => {
+  const { discoverOpenStreetMap } = await import('../src/providers/openstreetmap.js');
+  const seenOverpassUrls = [];
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('nominatim.openstreetmap.org')) {
+      return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+    }
+    seenOverpassUrls.push(s);
+    if (seenOverpassUrls.length === 1) {
+      return new Response('Bad Gateway', { status: 502 });
+    }
+    return new Response(
+      JSON.stringify({ elements: [{ id: 201, tags: { name: 'Mirror Salon Makati', phone: '09171112233' } }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+  const res = await discoverOpenStreetMap({ niche: 'salon', location: 'Makati', fetchImpl: mockFetch });
+  assert.equal(seenOverpassUrls.length, 2);
+  assert.equal(res.leads.length, 1);
+  assert.equal(res.leads[0].name, 'Mirror Salon Makati');
+});
+
+test('discoverOpenStreetMap falls back to Nominatim POI search when all Overpass mirrors fail', async () => {
+  const { discoverOpenStreetMap } = await import('../src/providers/openstreetmap.js');
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('nominatim.openstreetmap.org') && s.includes('extratags=1')) {
+      return new Response(
+        JSON.stringify([
+          {
+            osm_id: 9001,
+            osm_type: 'node',
+            name: 'Fallback Hair Studio',
+            display_name: 'Fallback Hair Studio, Legazpi Village, Makati, Metro Manila',
+            lat: '14.553',
+            lon: '121.018',
+            address: { city: 'Makati', road: 'Rada St' },
+            extratags: { phone: '09178887766', 'contact:facebook': 'https://facebook.com/fallbackhair' },
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (s.includes('nominatim.openstreetmap.org')) {
+      return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+    }
+    return new Response('Bad Gateway', { status: 502 });
+  };
+  const res = await discoverOpenStreetMap({ niche: 'salon', location: 'Makati', fetchImpl: mockFetch });
+  assert.equal(res.leads.length, 1);
+  assert.equal(res.leads[0].name, 'Fallback Hair Studio');
+  assert.equal(res.leads[0].phone_raw, '09178887766');
+  assert.equal(res.leads[0].facebook_url, 'https://facebook.com/fallbackhair');
+});

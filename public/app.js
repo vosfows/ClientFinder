@@ -32,12 +32,12 @@ function safeHref(url) {
 }
 
 let toastTimer = null;
-function toast(message) {
+function toast(message, durationMs = 3000) {
   const el = document.getElementById('toast');
   el.textContent = message;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  toastTimer = setTimeout(() => el.classList.remove('show'), durationMs);
 }
 
 async function api(path, opts = {}) {
@@ -607,7 +607,10 @@ async function loadCampaigns() {
       <tr>
         <td>${esc(r.campaign_name || `#${r.campaign_id}`)}</td>
         <td>${esc(r.provider)}</td>
-        <td><span class="badge badge-stage">${esc(r.status)}</span></td>
+        <td>
+          <span class="badge badge-stage">${esc(r.status)}</span>
+          ${r.error_message ? `<div class="small" style="color:#b91c1c;margin-top:4px;max-width:260px;">${esc(r.error_message)}</div>` : ''}
+        </td>
         <td>${esc(r.added_count)}</td>
         <td>${esc(r.enriched_count)}</td>
         <td>${esc(r.skipped_count)}</td>
@@ -702,7 +705,11 @@ function bindEvents() {
         btn.disabled = true;
         btn.textContent = 'Running...';
         const { summary } = await api(`/api/campaigns/${id}/run`, { method: 'POST' });
-        toast(`Done (${summary.status}): +${summary.added} added, ${summary.enriched} enriched, ${summary.hotCount} Hot`);
+        if (summary.errors && summary.errors.length) {
+          toast(`Run issue (${summary.status}): ${summary.errors[0]}`, 6000);
+        } else {
+          toast(`Done (${summary.status}): +${summary.added} added, ${summary.enriched} enriched, ${summary.hotCount} Hot`);
+        }
         loadCampaigns();
         loadSettings();
       } else if (action === 'edit-campaign') {

@@ -206,3 +206,10 @@ test('dashboard app.js exposes drawer contact/follow-up editing, campaign editin
   assert.match(appSrc, /btnRegenerateMockup/);
   assert.match(appSrc, /btn\.textContent\s*=\s*'Generate Pitch'/);
 });
+
+test('dashboard app.js surfaces campaign run errors in toast and recent runs table', async () => {
+  const fs = await import('node:fs');
+  const appSrc = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(appSrc, /summary\.errors/);
+  assert.match(appSrc, /r\.error_message/);
+});
