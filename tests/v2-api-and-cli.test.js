@@ -144,3 +144,30 @@ test('CLI run-followups and status report v2 follow-up and daily email metrics',
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('v2 dashboard UI wires follow-up runner, consultations, AI critique, direct email send, opt-out, booking, proposal brief, and mail settings', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  for (const token of [
+    'btnRunFollowups',
+    'upcomingConsultationsList',
+    'btnTestMail',
+    'smtp_user',
+    'booking_url',
+    'package_starter_price',
+  ]) {
+    assert.ok(html.includes(token), `index.html missing ${token}`);
+  }
+  for (const token of [
+    'btnAnalyzeSite',
+    'btnSendDirectEmail',
+    'btnMarkOptOut',
+    'drawerBookCallForm',
+    'btnGenerateProposal',
+    'consultation.ics',
+    'txtFu1',
+    'txtFu2',
+  ]) {
+    assert.ok(js.includes(token), `app.js missing ${token}`);
+  }
+});

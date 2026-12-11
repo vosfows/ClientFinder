@@ -83,13 +83,14 @@ function switchView(viewName) {
   if (viewName === 'settings') loadSettings().catch((e) => toast(e.message));
 }
 
-function renderSidebarQuota(quotas) {
+function renderSidebarQuota(quotas, mail = null) {
   if (!quotas) return;
   document.getElementById('sidebarQuota').innerHTML = `
     <div><strong>API Usage (${esc(quotas.year_month)})</strong></div>
     <div>Serper: ${esc(quotas.serper.used)} / ${esc(quotas.serper.cap)}</div>
     <div>Places: ${esc(quotas.google_places.used)} / ${esc(quotas.google_places.cap)}</div>
     <div>OSM: Free (no cap)</div>
+    ${mail ? `<div style="margin-top:6px;"><strong>Emails Today:</strong> ${esc(mail.emailsSentToday)} / ${esc(mail.dailyEmailCap)}</div>` : ''}
   `;
 }
 
@@ -124,15 +125,46 @@ function formatLeadCard(lead, { isFollowup = false } = {}) {
 async function loadQueue() {
   const data = await api('/api/queue');
   state.quotas = data.quotas;
-  renderSidebarQuota(data.quotas);
+  renderSidebarQuota(data.quotas, data.mail);
 
   const m = data.metrics;
+  const cap = data.mail?.dailyEmailCap || 15;
   document.getElementById('queueMetrics').innerHTML = `
     <div class="metric-card"><div class="metric-label">Hot Leads Ready</div><div class="metric-value">${m.hotReady}</div></div>
     <div class="metric-card"><div class="metric-label">Follow-ups Due</div><div class="metric-value">${m.followupsDue}</div></div>
-    <div class="metric-card"><div class="metric-label">Contacted (7d)</div><div class="metric-value">${m.contactedThisWeek}</div></div>
+    <div class="metric-card"><div class="metric-label">Upcoming Calls</div><div class="metric-value">${m.upcomingConsultations || 0}</div></div>
+    <div class="metric-card"><div class="metric-label">Emails Today</div><div class="metric-value">${m.emailsSentToday || 0}/${cap}</div></div>
     <div class="metric-card"><div class="metric-label">Replies / Calls / Won</div><div class="metric-value">${m.repliesAndCalls}</div></div>
   `;
+
+  const consultPanel = document.getElementById('consultationsPanel');
+  const consultList = document.getElementById('upcomingConsultationsList');
+  if (data.upcomingConsultations && data.upcomingConsultations.length > 0) {
+    consultPanel.style.display = 'block';
+    consultList.innerHTML = data.upcomingConsultations
+      .map((l) => {
+        const dt = l.consultation_at ? new Date(l.consultation_at).toLocaleString() : 'Scheduled';
+        const link = safeHref(l.meeting_link);
+        return `
+          <div class="lead-card">
+            <div>
+              <div class="lead-title">
+                <span>${esc(l.name)}</span>
+                <span class="badge badge-active">Call Booked</span>
+              </div>
+              <div class="lead-meta">${esc(dt)} · ${esc(l.city || 'PH')} · ${esc(l.phone_display || l.email || '')}</div>
+            </div>
+            <div class="lead-actions">
+              ${link ? `<a class="btn btn-primary btn-sm" href="${esc(link)}" target="_blank" rel="noopener">Join Call</a>` : ''}
+              <a class="btn btn-secondary btn-sm" href="/api/leads/${l.id}/consultation.ics">Download .ics</a>
+              <button class="btn btn-secondary btn-sm" data-action="open-lead" data-id="${l.id}">Call Prep</button>
+            </div>
+          </div>`;
+      })
+      .join('');
+  } else {
+    consultPanel.style.display = 'none';
+  }
 
   const manualBtn = document.getElementById('btnQuickManualCheck');
   if (m.manualCheckCount > 0) {
@@ -242,15 +274,24 @@ function renderLeadDrawer(lead) {
         .join('')
     : '<li class="muted">No activity yet.</li>';
 
+  const ai = lead.ai_analysis || null;
+  const brief = lead.proposal_brief || null;
+  const consultLocalVal = lead.consultation_at
+    ? new Date(new Date(lead.consultation_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+    : '';
+
   document.getElementById('drawerBody').innerHTML = `
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
       <span class="badge badge-${esc(lead.tier)}">${esc(lead.tier)} · Score ${esc(lead.score)}/100</span>
       <select id="drawerStageSelect">
         ${stages.map((s) => `<option value="${s}" ${lead.stage === s ? 'selected' : ''}>${s}</option>`).join('')}
       </select>
+      ${lead.email_sequence_enabled && !lead.do_not_contact ? '<span class="badge badge-seq">Auto Follow-Up Active</span>' : ''}
+      ${lead.do_not_contact ? '<span class="badge badge-optout">Opted Out / Do Not Contact</span>' : ''}
       <button class="btn btn-secondary btn-sm" id="btnReauditLead">Re-Audit Site</button>
       ${webHref ? `<a class="btn btn-secondary btn-sm" href="${esc(webHref)}" target="_blank" rel="noopener">Visit Site</a>` : ''}
       ${mapsHref ? `<a class="btn btn-secondary btn-sm" href="${esc(mapsHref)}" target="_blank" rel="noopener">Google Maps</a>` : ''}
+      ${!lead.do_not_contact ? '<button class="btn btn-danger btn-sm" id="btnMarkOptOut">Mark Opt-Out</button>' : ''}
     </div>
 
     ${
@@ -260,16 +301,34 @@ function renderLeadDrawer(lead) {
     }
 
     <div class="drawer-section">
-      <h3>Website Audit (${esc(lead.website_status)})</h3>
+      <div class="outreach-head">
+        <h3>Website Audit &amp; AI Analysis (${esc(lead.website_status)})</h3>
+        <button class="btn btn-secondary btn-sm" id="btnAnalyzeSite">${ai ? 'Re-Run AI Critique' : 'Run AI Site Critique'}</button>
+      </div>
       <ul class="finding-list">${findingsHtml}</ul>
+      ${
+        ai
+          ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:13px;">
+               <div><strong>AI Critique (${esc(ai.source)}):</strong> ${esc(ai.design_assessment)}</div>
+               <div style="margin-top:6px;"><strong>Missing Features:</strong></div>
+               <ul class="bullet-list">${(ai.missing_features || []).map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+               <div style="margin-top:6px;"><strong>Sales Angle:</strong> ${esc(ai.sales_opportunity)}</div>
+             </div>`
+          : ''
+      }
     </div>
 
     <div class="drawer-section">
-      <h3>One-Click Outreach Channels</h3>
+      <h3>One-Click Outreach &amp; Direct Email Send</h3>
       <div class="lead-actions" style="margin-bottom:12px;">
+        ${
+          lead.email && !lead.do_not_contact
+            ? `<button class="btn btn-primary btn-sm" id="btnSendDirectEmail">${lead.email_sequence_enabled ? 'Send Next Follow-Up Now' : 'Send Email &amp; Start Follow-Ups'}</button>`
+            : ''
+        }
         ${waHref ? `<a class="btn btn-wa btn-sm" href="${esc(waHref)}" target="_blank" rel="noopener">Open WhatsApp (${esc(lead.phone_display)})</a>` : ''}
         ${lead.phone_display && !waHref ? `<button class="btn btn-secondary btn-sm" id="btnCopyPhone">Copy Landline (${esc(lead.phone_display)})</button>` : ''}
-        ${emailHref ? `<a class="btn btn-primary btn-sm" href="${esc(emailHref)}">Open Email (${esc(lead.email)})</a>` : ''}
+        ${emailHref ? `<a class="btn btn-secondary btn-sm" href="${esc(emailHref)}">Open Mail App (${esc(lead.email)})</a>` : ''}
         ${fbHref ? `<button class="btn btn-fb btn-sm" id="btnOpenFbCopy">Open Facebook + Copy DM</button>` : ''}
         ${!waHref && !emailHref && !fbHref && !lead.phone_display ? '<span class="muted small">No contact links extracted yet — add phone, email, or FB link below.</span>' : ''}
       </div>
@@ -314,9 +373,19 @@ function renderLeadDrawer(lead) {
         <div class="outreach-head"><strong class="small">WhatsApp / SMS</strong><button class="btn btn-secondary btn-sm" id="btnCopyWa">Copy WhatsApp</button></div>
         <textarea id="txtWa" rows="4" placeholder="Click Generate Pitch to draft...">${esc(drafts.whatsapp || '')}</textarea>
 
-        <div class="outreach-head"><strong class="small">Email Subject &amp; Body</strong><button class="btn btn-secondary btn-sm" id="btnCopyEmail">Copy Email</button></div>
+        <div class="outreach-head"><strong class="small">Email Subject &amp; Body (Step 1)</strong><button class="btn btn-secondary btn-sm" id="btnCopyEmail">Copy Email</button></div>
         <input id="txtEmailSub" value="${esc(drafts.email_subject || '')}" placeholder="Email subject" />
         <textarea id="txtEmailBody" rows="6" placeholder="Click Generate Pitch to draft...">${esc(drafts.email_body || '')}</textarea>
+
+        <details>
+          <summary class="small" style="cursor:pointer;font-weight:600;color:var(--primary);">Automated Day-3 &amp; Day-7 Follow-Up Emails</summary>
+          <div class="outreach-block">
+            <strong class="small">Day-3 Follow-Up</strong>
+            <textarea id="txtFu1" rows="4" placeholder="Generated automatically...">${esc(drafts.followup_1_body || '')}</textarea>
+            <strong class="small">Day-7 Final Check-In</strong>
+            <textarea id="txtFu2" rows="4" placeholder="Generated automatically...">${esc(drafts.followup_2_body || '')}</textarea>
+          </div>
+        </details>
 
         <div><button class="btn btn-secondary btn-sm" id="btnSaveDrafts">Save Pitch Edits</button></div>
       </div>
@@ -328,6 +397,40 @@ function renderLeadDrawer(lead) {
       <div class="lead-actions">
         <button class="btn btn-primary btn-sm" id="btnLaunchMockup">${lead.mockup_html ? 'Open Saved Preview Mockup' : 'Generate 1-Page Preview Mockup'}</button>
       </div>
+    </div>
+
+    <div class="drawer-section">
+      <h3>Step 6 — Appointment Booking</h3>
+      <form id="drawerBookCallForm" class="stack-form">
+        <div class="form-row">
+          <label><span>Consultation Date &amp; Time</span><input type="datetime-local" name="consultationAt" value="${esc(consultLocalVal)}" required /></label>
+          <label><span>Meeting / Booking Link</span><input name="meetingLink" value="${esc(lead.meeting_link || state.settings?.booking_url || '')}" placeholder="https://meet.google.com/..." /></label>
+        </div>
+        <div class="lead-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Save &amp; Book Call</button>
+          ${lead.consultation_at ? `<a class="btn btn-secondary btn-sm" href="/api/leads/${lead.id}/consultation.ics">Download .ics Invite</a>` : ''}
+        </div>
+      </form>
+    </div>
+
+    <div class="drawer-section">
+      <div class="outreach-head">
+        <h3>Step 7 — Call-Prep &amp; ₱ Proposal Brief</h3>
+        <button class="btn btn-primary btn-sm" id="btnGenerateProposal">${brief ? 'Regenerate Brief' : 'Generate Call-Prep &amp; Proposal'}</button>
+      </div>
+      ${
+        brief
+          ? `<div style="margin-top:8px;font-size:13px;">
+               <div><strong>Recommended Package:</strong> ${esc(brief.recommended_package?.name)} · <strong>${esc(brief.recommended_package?.price_range_php)}</strong> (${esc(brief.recommended_package?.timeline)})</div>
+               <div style="margin-top:6px;"><strong>Call Talking Points:</strong></div>
+               <ul class="bullet-list">${(brief.talking_points || []).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+               <div style="margin-top:6px;"><strong>Discovery Questions:</strong></div>
+               <ul class="bullet-list">${(brief.discovery_questions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
+               <div class="outreach-head" style="margin-top:8px;"><strong class="small">Post-Call Proposal Summary</strong><button class="btn btn-secondary btn-sm" id="btnCopyProposal">Copy Proposal</button></div>
+               <div class="proposal-box">${esc(brief.proposal_message || '')}</div>
+             </div>`
+          : '<p class="muted small">Generate a tailored consultation cheat sheet, PH package quote (₱), and post-call proposal message.</p>'
+      }
     </div>
 
     <div class="drawer-section">
@@ -367,6 +470,92 @@ function renderLeadDrawer(lead) {
     renderLeadDrawer(res.lead);
     toast(`Updated score: ${res.lead.tier} (${res.lead.score})`);
     refreshActiveView();
+  });
+
+  document.getElementById('btnAnalyzeSite').onclick = runSafe(async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Analyzing...';
+    try {
+      const res = await api(`/api/leads/${lead.id}/analyze`, { method: 'POST', body: JSON.stringify({}) });
+      state.currentLead = res.lead;
+      renderLeadDrawer(res.lead);
+      toast(`Website analysis ready (${res.analysis.source})`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Re-Run AI Critique';
+    }
+  });
+
+  document.getElementById('btnMarkOptOut')?.addEventListener(
+    'click',
+    runSafe(async () => {
+      if (!confirm('Lock this lead as Do Not Contact? All future automated follow-ups will be permanently blocked.')) return;
+      const res = await api(`/api/leads/${lead.id}/opt-out`, { method: 'POST', body: JSON.stringify({ reason: 'Manual opt-out' }) });
+      state.currentLead = res.lead;
+      renderLeadDrawer(res.lead);
+      toast('Lead locked as Do Not Contact');
+      refreshActiveView();
+    })
+  );
+
+  document.getElementById('btnSendDirectEmail')?.addEventListener(
+    'click',
+    runSafe(async (e) => {
+      const btn = e.currentTarget;
+      const step = lead.email_sequence_enabled ? Math.min(2, Number(lead.followup_count || 0) + 1) : 0;
+      const label = step === 0 ? 'initial outreach email' : `follow-up #${step} email`;
+      if (!confirm(`Send ${label} to ${lead.email} now via Gmail SMTP?`)) return;
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      try {
+        const res = await api(`/api/leads/${lead.id}/send-email`, {
+          method: 'POST',
+          body: JSON.stringify({ sequenceStep: step }),
+        });
+        state.currentLead = res.lead;
+        renderLeadDrawer(res.lead);
+        toast(`Sent ${label} to ${lead.email}`);
+        refreshActiveView();
+      } finally {
+        btn.disabled = false;
+      }
+    })
+  );
+
+  document.getElementById('drawerBookCallForm').onsubmit = runSafe(async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const localDt = String(fd.get('consultationAt') || '').trim();
+    if (!localDt) return;
+    const iso = new Date(localDt).toISOString();
+    const res = await api(`/api/leads/${lead.id}/book-call`, {
+      method: 'POST',
+      body: JSON.stringify({ consultationAt: iso, meetingLink: fd.get('meetingLink') }),
+    });
+    state.currentLead = res.lead;
+    renderLeadDrawer(res.lead);
+    toast('Consultation booked! Automated follow-ups stopped.');
+    refreshActiveView();
+  });
+
+  document.getElementById('btnGenerateProposal').onclick = runSafe(async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Building...';
+    try {
+      const res = await api(`/api/leads/${lead.id}/proposal`, { method: 'POST', body: JSON.stringify({}) });
+      state.currentLead = res.lead;
+      renderLeadDrawer(res.lead);
+      toast(`Call-Prep & Proposal Brief ready (${res.brief.source})`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Regenerate Brief';
+    }
+  });
+
+  document.getElementById('btnCopyProposal')?.addEventListener('click', () => {
+    copyText(state.currentLead?.proposal_brief?.proposal_message || '', 'Proposal summary copied');
   });
 
   document.getElementById('drawerContactsForm').onsubmit = runSafe(async (e) => {
@@ -436,6 +625,8 @@ function renderLeadDrawer(lead) {
       whatsapp: document.getElementById('txtWa').value,
       email_subject: document.getElementById('txtEmailSub').value,
       email_body: document.getElementById('txtEmailBody').value,
+      followup_1_body: document.getElementById('txtFu1')?.value || lead.outreach_drafts?.followup_1_body || '',
+      followup_2_body: document.getElementById('txtFu2')?.value || lead.outreach_drafts?.followup_2_body || '',
     };
     const res = await api(`/api/leads/${lead.id}`, {
       method: 'PATCH',
@@ -638,9 +829,12 @@ async function loadSettings() {
   }
   form.querySelectorAll('input[type="password"]').forEach((i) => (i.value = ''));
   form.querySelectorAll('input[type="checkbox"]').forEach((c) => (c.checked = false));
+  const autoInitChk = document.getElementById('chkAutoSendInitial');
+  if (autoInitChk) autoInitChk.checked = String(settings.auto_send_initial || '0') === '1';
 
   const setBadge = (id, saved) => {
     const el = document.getElementById(id);
+    if (!el) return;
     el.textContent = saved ? 'Saved' : 'Not set';
     el.className = `key-badge ${saved ? 'saved' : 'empty'}`;
   };
@@ -648,6 +842,8 @@ async function loadSettings() {
   setBadge('badgePlaces', settings.has_google_places_key);
   setBadge('badgeGemini', settings.has_gemini_key);
   setBadge('badgeOpenai', settings.has_openai_key);
+  setBadge('badgeSmtpPass', settings.has_smtp_pass);
+  setBadge('badgeImapPass', settings.has_imap_pass);
 
   const barHtml = (label, used, cap) => {
     const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
@@ -675,6 +871,42 @@ function bindEvents() {
   });
 
   document.getElementById('btnGoCampaigns').onclick = () => switchView('campaigns');
+  document.getElementById('btnRunFollowups').onclick = runSafe(async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Checking Inbox & Follow-Ups...';
+    try {
+      const { summary } = await api('/api/followups/run', { method: 'POST', body: JSON.stringify({}) });
+      if (summary.errors && summary.errors.length) {
+        toast(`Follow-up run (${summary.status}): ${summary.errors[0]}`, 6000);
+      } else {
+        toast(
+          `Follow-ups (${summary.status}): ${summary.repliesDetected} replies, ${summary.optOutsDetected} opt-outs, ${summary.followupsSent + summary.initialsSent} sent (${summary.dailyUsed}/${summary.dailyCap})`,
+          5000
+        );
+      }
+      await loadQueue();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Run Reply Check & Follow-Ups';
+    }
+  });
+
+  document.getElementById('btnTestMail').onclick = runSafe(async (e) => {
+    const btn = e.currentTarget;
+    const outEl = document.getElementById('testMailResult');
+    btn.disabled = true;
+    outEl.textContent = 'Testing SMTP & IMAP...';
+    try {
+      const res = await api('/api/settings/test-mail', { method: 'POST', body: JSON.stringify({}) });
+      const smtpMsg = res.smtp.ok ? 'SMTP OK' : `SMTP FAIL (${res.smtp.error})`;
+      const imapMsg = res.imap.ok ? 'IMAP OK' : `IMAP FAIL (${res.imap.error})`;
+      outEl.textContent = `${smtpMsg} · ${imapMsg}`;
+      toast(`${smtpMsg} · ${imapMsg}`, 5000);
+    } finally {
+      btn.disabled = false;
+    }
+  });
   document.getElementById('btnQuickManualCheck').onclick = () => {
     document.getElementById('filterManualCheck').checked = true;
     document.getElementById('filterStage').value = 'New';
@@ -814,8 +1046,11 @@ function bindEvents() {
   document.getElementById('settingsForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const payload = {};
+    const payload = {
+      auto_send_initial: document.getElementById('chkAutoSendInitial')?.checked ? '1' : '0',
+    };
     for (const [k, v] of fd.entries()) {
+      if (k === 'auto_send_initial') continue;
       if (k.startsWith('clear_')) {
         payload[k] = true;
       } else {

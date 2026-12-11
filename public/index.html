@@ -42,12 +42,21 @@
             <p class="muted">Focus on due follow-ups first, then send personalized pitches to fresh Hot leads.</p>
           </div>
           <div class="header-actions">
+            <button class="btn btn-secondary" id="btnRunFollowups">Run Reply Check &amp; Follow-Ups</button>
             <button class="btn btn-secondary" id="btnQuickManualCheck" style="display:none;"></button>
             <button class="btn btn-primary" id="btnGoCampaigns">+ New Campaign</button>
           </div>
         </div>
 
         <div class="metrics-grid" id="queueMetrics"></div>
+
+        <div class="panel" id="consultationsPanel" style="display:none;">
+          <div class="panel-header">
+            <h2>Upcoming Consultations</h2>
+            <span class="muted small">Booked discovery calls ready for closing</span>
+          </div>
+          <div id="upcomingConsultationsList" class="card-list"></div>
+        </div>
 
         <div class="panel">
           <div class="panel-header">
@@ -347,17 +356,94 @@
               <input name="sender_portfolio" placeholder="https://..." />
             </label>
             <label>
+              <span>Consultation Booking Link (Cal.com / Calendly / Google Calendar)</span>
+              <input name="booking_url" placeholder="https://cal.com/markkevin/15min" />
+              <small class="muted">Automatically woven into outreach emails, follow-ups, and 1-page mockups.</small>
+            </label>
+            <label>
               <span>Default Pitch Language</span>
               <select name="default_language">
                 <option value="english">Natural PH Business English</option>
                 <option value="taglish">Polite Taglish</option>
               </select>
             </label>
+
+            <hr class="sep" />
+            <h3>PH Web Package Rates (Step 7 Proposals)</h3>
+            <label>
+              <span>Starter Website Package (5–7 days)</span>
+              <input name="package_starter_price" placeholder="₱12,000 – ₱18,000" />
+            </label>
+            <label>
+              <span>Growth Booking / Ordering Package (10–14 days)</span>
+              <input name="package_growth_price" placeholder="₱22,000 – ₱35,000" />
+            </label>
+            <label>
+              <span>E-Commerce / Custom CRM Package (2–4 weeks)</span>
+              <input name="package_custom_price" placeholder="₱40,000 – ₱65,000" />
+            </label>
+
             <button type="submit" class="btn btn-primary">Save Settings</button>
           </div>
 
           <div class="panel stack-form">
-            <h2>API Keys &amp; Monthly Safety Caps</h2>
+            <h2>Email Automation (Gmail SMTP + IMAP)</h2>
+            <p class="muted small">Connect Gmail using a free 16-character <strong>Google App Password</strong> (myaccount.google.com/apppasswords) to send paced emails and auto-stop follow-ups when prospects reply or opt out.</p>
+            <label>
+              <span>Gmail / SMTP Email (Replies &amp; follow-up tracking use this inbox)</span>
+              <input name="smtp_user" type="email" placeholder="work.markkevincacho@gmail.com" />
+            </label>
+            <label>
+              <span class="label-row">Gmail App Password (SMTP / IMAP) <em id="badgeSmtpPass" class="key-badge"></em></span>
+              <input name="smtp_pass" type="password" placeholder="16-char Google App Password" autocomplete="off" />
+              <small class="muted">Leave blank to keep saved password. <label class="inline-clear"><input type="checkbox" name="clear_smtp_pass" /> Clear</label></small>
+            </label>
+            <div class="form-row">
+              <label>
+                <span>Daily Email Safety Cap</span>
+                <input name="daily_email_cap" type="number" min="1" max="100" />
+              </label>
+              <label>
+                <span>Send Pacing Delay (sec)</span>
+                <input name="email_send_delay_sec" type="number" min="0" max="300" />
+              </label>
+              <label>
+                <span>Auto Check Interval (min, 0=manual)</span>
+                <input name="auto_followup_interval_min" type="number" min="0" max="1440" />
+              </label>
+            </div>
+            <label class="checkbox-inline">
+              <input type="checkbox" name="auto_send_initial" id="chkAutoSendInitial" />
+              <span>Auto-send initial outreach to new Hot leads with verified MX email (optional; off = approve first email manually)</span>
+            </label>
+            <details>
+              <summary class="small" style="cursor:pointer;font-weight:600;color:var(--primary);">Advanced SMTP / IMAP Server Hosts</summary>
+              <div class="stack-form" style="margin-top:8px;">
+                <div class="form-row">
+                  <label><span>SMTP Host</span><input name="smtp_host" /></label>
+                  <label><span>SMTP Port (TLS)</span><input name="smtp_port" type="number" /></label>
+                </div>
+                <div class="form-row">
+                  <label><span>IMAP Host (blank disables auto follow-ups)</span><input name="imap_host" /></label>
+                  <label><span>IMAP Port (TLS)</span><input name="imap_port" type="number" /></label>
+                </div>
+                <div class="form-row">
+                  <label><span>Separate IMAP User (optional)</span><input name="imap_user" placeholder="Defaults to SMTP Email" /></label>
+                  <label>
+                    <span class="label-row">Separate IMAP Pass <em id="badgeImapPass" class="key-badge"></em></span>
+                    <input name="imap_pass" type="password" placeholder="Defaults to SMTP Password" autocomplete="off" />
+                    <small class="muted"><label class="inline-clear"><input type="checkbox" name="clear_imap_pass" /> Clear</label></small>
+                  </label>
+                </div>
+              </div>
+            </details>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary" id="btnTestMail">Test SMTP + IMAP Connection</button>
+              <span id="testMailResult" class="small muted"></span>
+            </div>
+
+            <hr class="sep" />
+            <h2>Discovery &amp; AI Keys + Quotas</h2>
             <div id="quotaBars" class="quota-bars"></div>
 
             <label>

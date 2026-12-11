@@ -47,10 +47,23 @@ When you want Google Maps star ratings, review counts, and richer phone/website 
 
 ---
 
+## Full 7-Step Client Acquisition Setup (v2)
+
+1. **Automated Email Sending & Reply/Opt-Out Detection (Steps 4–5):**
+   - Enable 2-Step Verification on your outreach Gmail (e.g., `work.markkevincacho@gmail.com`), create a free 16-character **Google App Password** at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), and enter your Gmail + App Password in **Settings → Email Automation**.
+   - Click **Test SMTP + IMAP Connection** to verify both sending (TLS `465`) and strictly read-only reply/opt-out scanning (`EXAMINE INBOX` / `BODY.PEEK` on TLS `993`).
+   - Every cold email includes an explicit opt-out line, enforces your **Daily Email Safety Cap** (default `15/day`), verifies DNS MX records before sending, and automatically stops follow-ups the moment a prospect replies or opts out.
+2. **Appointment Booking (Step 6):**
+   - Paste any free booking link (Google Calendar Appointment Schedule, Cal.com, or Calendly) into **Settings → Consultation Booking Link**. Book calls in the Lead Drawer and download `.ics` calendar invites.
+3. **Call-Prep & ₱ Proposal Briefs (Step 7):**
+   - Adjust your 3 PH web package price tiers in **Settings**, then click **Generate Call-Prep & Proposal** on any lead to get talking points, discovery questions, and a copy-ready proposal summary.
+
+---
+
 ## CLI Runner (for Weekday Scheduled Automation)
 
 ```powershell
-# Check pipeline counts, follow-ups due, and monthly API usage
+# Check pipeline counts, consultations, daily email usage, and API quotas
 node src/cli.js status
 
 # Run one saved campaign by ID
@@ -58,6 +71,9 @@ node src/cli.js run --campaign 1
 
 # Run all active campaigns marked as scheduled
 node src/cli.js run-all-scheduled
+
+# Run IMAP reply/opt-out sync + send eligible Day-3/Day-7 follow-ups
+node src/cli.js run-followups
 ```
 
 ---

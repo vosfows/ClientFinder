@@ -199,6 +199,11 @@ body {
 .badge-stage { background: #e2e8f0; color: #1e293b; }
 .badge-active { background: #dcfce7; color: #166534; }
 .badge-exhausted { background: #fef3c7; color: #92400e; }
+.badge-optout { background: #fee2e2; color: #991b1b; }
+.badge-seq { background: #e0f2fe; color: #075985; }
+.sep { border: 0; border-top: 1px solid var(--border); margin: 6px 0; }
+.bullet-list { padding-left: 18px; display: grid; gap: 4px; font-size: 13px; color: #334155; }
+.proposal-box { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; white-space: pre-wrap; margin-top: 8px; }
 
 .btn {
   display: inline-flex;
