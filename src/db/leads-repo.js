@@ -306,8 +306,12 @@ export function createLeadsRepo(db) {
     const params = [];
 
     if (filters.stage && filters.stage !== 'all') {
-      where.push('stage = ?');
-      params.push(filters.stage);
+      if (filters.stage === 'engaged') {
+        where.push("stage IN ('Replied', 'Call Booked', 'Won')");
+      } else {
+        where.push('stage = ?');
+        params.push(filters.stage);
+      }
     }
     if (filters.tier && filters.tier !== 'all') {
       where.push('tier = ?');
@@ -324,12 +328,12 @@ export function createLeadsRepo(db) {
     if (filters.manual_check === true || filters.manual_check === '1' || filters.manual_check === 'true') {
       where.push('needs_manual_check = 1');
     }
-    // Maps presence: 'rated' means a Google listing carries stars/reviews,
+    // Maps presence: 'rated' means a Google listing carries positive stars/reviews,
     // 'rated_no_site' is the walk-in set — listed and rated, no website yet
     if (filters.maps === 'rated') {
-      where.push('(rating IS NOT NULL OR review_count IS NOT NULL)');
+      where.push('(COALESCE(rating, 0) > 0 OR COALESCE(review_count, 0) > 0)');
     } else if (filters.maps === 'rated_no_site') {
-      where.push("(rating IS NOT NULL OR review_count IS NOT NULL)");
+      where.push('(COALESCE(rating, 0) > 0 OR COALESCE(review_count, 0) > 0)');
       where.push("(website_url IS NULL OR TRIM(website_url) = '')");
     } else if (filters.maps === 'no_site') {
       where.push("(website_url IS NULL OR TRIM(website_url) = '')");
@@ -338,10 +342,12 @@ export function createLeadsRepo(db) {
       where.push('geo_accuracy = ?');
       params.push(filters.geo);
     }
-    // Store status from the Maps listing: open shops only, or the closed ones
-    // worth skipping outright
+    // Store status from the Maps listing: open shops only, not-closed (open + unknown),
+    // or closed ones worth skipping outright
     if (filters.status === 'open') {
       where.push("business_state = 'operational'");
+    } else if (filters.status === 'not_closed') {
+      where.push("COALESCE(business_state, 'unknown') NOT IN ('temporarily_closed', 'permanently_closed')");
     } else if (filters.status === 'closed') {
       where.push("business_state IN ('temporarily_closed', 'permanently_closed')");
     } else if (filters.status === 'temporarily_closed' || filters.status === 'permanently_closed') {
@@ -798,6 +804,14 @@ export function createLeadsRepo(db) {
         .get().c,
       upcomingConsultations: upcomingConsultations.length,
       emailsSentToday: getDailySentCount(todayPrefix),
+      ratedNoSite: db
+        .prepare(`
+          SELECT COUNT(*) AS c FROM leads
+          WHERE (COALESCE(rating, 0) > 0 OR COALESCE(review_count, 0) > 0)
+            AND (website_url IS NULL OR TRIM(website_url) = '')
+            AND COALESCE(business_state, 'unknown') NOT IN ('temporarily_closed', 'permanently_closed')
+        `)
+        .get().c,
       totalLeads: db.prepare('SELECT COUNT(*) AS c FROM leads').get().c,
     };
 

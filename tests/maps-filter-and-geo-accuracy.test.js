@@ -652,3 +652,104 @@ test('runCampaign filters out unrated Google Maps listings on rated_only, min_ra
     db.close();
   }
 });
+
+test('positive-only maps filter excludes zero ratings, not_closed matches metrics.ratedNoSite 1-to-1, and stage=engaged matches metrics.repliesAndCalls (Review Focus #2, #3, #4)', async () => {
+  const app = createAppServer({ dbPath: ':memory:', auditImpl: async () => ({ websiteStatus: 'missing', extractedContacts: {} }) });
+  try {
+    const leads = createLeadsRepo(app.db);
+    const base = {
+      niche: 'salon',
+      city: 'Makati',
+      address: '10 Ayala Ave',
+      source_provider: 'serper',
+      geo_lat: 14.554,
+      geo_lng: 121.024,
+      google_maps_url: 'https://maps.google.com/?cid=555',
+    };
+
+    const zeroRated = leads.upsertOrEnrichLead({
+      ...base,
+      name: 'Zero Rated Shop',
+      external_id: 'zr:1',
+      rating: 0,
+      review_count: 0,
+      website_url: null,
+      business_status: 'OPERATIONAL',
+    }).lead;
+
+    const activeUnknown = leads.upsertOrEnrichLead({
+      ...base,
+      name: 'Active Unknown Status Shop',
+      external_id: 'zr:2',
+      rating: 4.7,
+      review_count: 35,
+      website_url: null,
+      business_status: null,
+    }).lead;
+
+    const activeOp = leads.upsertOrEnrichLead({
+      ...base,
+      name: 'Active Operational Shop',
+      external_id: 'zr:3',
+      rating: 4.8,
+      review_count: 80,
+      website_url: null,
+      business_status: 'OPERATIONAL',
+    }).lead;
+
+    const closedRated = leads.upsertOrEnrichLead({
+      ...base,
+      name: 'Closed Rated Shop',
+      external_id: 'zr:4',
+      rating: 4.5,
+      review_count: 20,
+      website_url: null,
+      business_status: 'CLOSED_PERMANENTLY',
+    }).lead;
+
+    const wonWithSite = leads.upsertOrEnrichLead({
+      ...base,
+      name: 'Won Rated With Site',
+      external_id: 'zr:5',
+      rating: 4.9,
+      review_count: 90,
+      website_url: 'https://won.ph',
+      business_status: 'OPERATIONAL',
+    }).lead;
+
+    leads.transitionStage(activeOp.id, 'Replied');
+    leads.transitionStage(wonWithSite.id, 'Won');
+
+    const ratedIds = leads.listLeads({ maps: 'rated' }).map((l) => l.id);
+    assert.ok(!ratedIds.includes(zeroRated.id), '0-star/0-review placeholder must not match maps=rated');
+    assert.equal(ratedIds.length, 4);
+
+    const ratedNoSiteNotClosed = leads
+      .listLeads({ maps: 'rated_no_site', status: 'not_closed' })
+      .map((l) => l.id)
+      .sort((a, b) => a - b);
+    assert.deepEqual(ratedNoSiteNotClosed, [activeUnknown.id, activeOp.id].sort((a, b) => a - b));
+    assert.ok(!ratedNoSiteNotClosed.includes(closedRated.id));
+
+    const queue = (await app.inject({ method: 'GET', url: '/api/queue' })).json();
+    assert.equal(queue.metrics.ratedNoSite, ratedNoSiteNotClosed.length);
+    assert.equal(queue.metrics.repliesAndCalls, 2);
+
+    // status=open must still require operational only
+    const openOnly = leads.listLeads({ status: 'open' }).map((l) => l.id);
+    assert.ok(!openOnly.includes(activeUnknown.id));
+
+    // API parity for not_closed and engaged
+    const apiRated = (await app.inject({ method: 'GET', url: '/api/leads?maps=rated_no_site&status=not_closed' })).json();
+    assert.equal(apiRated.leads.length, queue.metrics.ratedNoSite);
+
+    const apiEngaged = (await app.inject({ method: 'GET', url: '/api/leads?stage=engaged' })).json();
+    assert.equal(apiEngaged.leads.length, queue.metrics.repliesAndCalls);
+    assert.deepEqual(
+      apiEngaged.leads.map((l) => l.id).sort((a, b) => a - b),
+      [activeOp.id, wonWithSite.id].sort((a, b) => a - b)
+    );
+  } finally {
+    await app.close();
+  }
+});
