@@ -1,0 +1,393 @@
+import { NICHES } from '../config/niches.js';
+import { createSettingsRepo } from '../db/settings-repo.js';
+import { createCampaignsRepo } from '../db/campaigns-repo.js';
+import { createLeadsRepo, VALID_STAGES } from '../db/leads-repo.js';
+import { auditWebsite } from '../audit/site-auditor.js';
+import { scoreLead } from '../audit/scorer.js';
+import { runCampaign } from '../services/campaign-runner.js';
+import { generateOutreachPitches } from '../outreach/pitch-generator.js';
+import { generatePreviewMockup } from '../outreach/mockup-generator.js';
+import { parseCsv, toCsv } from '../utils/csv.js';
+import { readJsonBody, sendJson, sendText } from './router.js';
+
+const SECRET_SETTINGS_KEYS = ['serper_api_key', 'google_places_api_key', 'gemini_api_key', 'openai_api_key'];
+
+function sanitizeSettingsForClient(settings) {
+  const safe = { ...settings };
+  safe.has_serper_key = Boolean(settings.serper_api_key);
+  safe.has_google_places_key = Boolean(settings.google_places_api_key);
+  safe.has_gemini_key = Boolean(settings.gemini_api_key);
+  safe.has_openai_key = Boolean(settings.openai_api_key);
+  for (const k of SECRET_SETTINGS_KEYS) {
+    safe[k] = '';
+  }
+  return safe;
+}
+
+export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite }) {
+  const settingsRepo = createSettingsRepo(db);
+  const campaignsRepo = createCampaignsRepo(db);
+  const leadsRepo = createLeadsRepo(db);
+
+  async function auditAndSaveLead(lead) {
+    const auditResult = await auditImpl({
+      websiteUrl: lead.website_url,
+      niche: lead.niche,
+      fetchImpl,
+    });
+    const scored = scoreLead({ lead, auditResult });
+    return leadsRepo.saveAuditResult(lead.id, {
+      website_status: auditResult.websiteStatus,
+      final_url: auditResult.finalUrl,
+      http_status: auditResult.httpStatus,
+      load_time_ms: auditResult.loadTimeMs,
+      score: scored.score,
+      tier: scored.tier,
+      needs_manual_check: scored.needs_manual_check,
+      audit_findings: scored.audit_findings,
+      extracted_contacts: auditResult.extractedContacts,
+    });
+  }
+
+  router.get('/api/health', ({ res }) => {
+    sendJson(res, 200, { ok: true, app: 'ph-client-finder', stages: VALID_STAGES });
+  });
+
+  router.get('/api/niches', ({ res }) => {
+    sendJson(res, 200, {
+      niches: NICHES.map((n) => ({ id: n.id, label: n.label, searchTerm: n.searchTerm })),
+    });
+  });
+
+  router.get('/api/queue', ({ res }) => {
+    const queue = leadsRepo.getTodayQueue();
+    const quotas = settingsRepo.getQuotaSummary();
+    sendJson(res, 200, { ...queue, quotas });
+  });
+
+  router.get('/api/leads', ({ res, query }) => {
+    const leads = leadsRepo.listLeads({
+      stage: query.get('stage') || undefined,
+      tier: query.get('tier') || undefined,
+      niche: query.get('niche') || undefined,
+      campaign_id: query.get('campaign_id') || undefined,
+      manual_check: query.get('manual_check') || undefined,
+      q: query.get('q') || undefined,
+      limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+    });
+    sendJson(res, 200, { leads });
+  });
+
+  router.get('/api/leads/export.csv', ({ res, query }) => {
+    const leads = leadsRepo.listLeads({
+      stage: query.get('stage') || undefined,
+      tier: query.get('tier') || undefined,
+      niche: query.get('niche') || undefined,
+      manual_check: query.get('manual_check') || undefined,
+      q: query.get('q') || undefined,
+      limit: 500,
+    });
+    const rows = leads.map((l) => ({
+      id: l.id,
+      name: l.name,
+      niche: l.niche,
+      city: l.city,
+      address: l.address,
+      stage: l.stage,
+      tier: l.tier,
+      score: l.score,
+      website_status: l.website_status,
+      website_url: l.website_url || '',
+      phone: l.phone_display || l.phone_raw || '',
+      whatsapp_url: l.wa_me_url || '',
+      email: l.email || '',
+      facebook_url: l.facebook_url || '',
+      rating: l.rating ?? '',
+      review_count: l.review_count ?? '',
+      next_followup_at: l.next_followup_at ? l.next_followup_at.slice(0, 10) : '',
+      notes: l.notes || '',
+    }));
+    const csv = toCsv(rows, [
+      'id',
+      'name',
+      'niche',
+      'city',
+      'address',
+      'stage',
+      'tier',
+      'score',
+      'website_status',
+      'website_url',
+      'phone',
+      'whatsapp_url',
+      'email',
+      'facebook_url',
+      'rating',
+      'review_count',
+      'next_followup_at',
+      'notes',
+    ]);
+    sendText(res, 200, csv, 'text/csv; charset=utf-8', {
+      'Content-Disposition': 'attachment; filename="ph-client-finder-leads.csv"',
+    });
+  });
+
+  router.post('/api/leads', async ({ req, res }) => {
+    const body = await readJsonBody(req);
+    if (!body.name || !String(body.name).trim()) {
+      return sendJson(res, 400, { error: 'Business name is required' });
+    }
+    const upsert = leadsRepo.upsertOrEnrichLead({
+      name: body.name,
+      niche: body.niche || 'local_service',
+      city: body.city || '',
+      address: body.address || '',
+      phone_raw: body.phone_raw || body.phone || null,
+      email: body.email || null,
+      website_url: body.website_url || body.website || null,
+      facebook_url: body.facebook_url || body.facebook || null,
+      instagram_url: body.instagram_url || body.instagram || null,
+      rating: body.rating != null && body.rating !== '' ? Number(body.rating) : null,
+      review_count: body.review_count != null && body.review_count !== '' ? Number(body.review_count) : null,
+      source_provider: 'manual',
+    });
+
+    let lead = upsert.lead;
+    if (upsert.needsReaudit) {
+      lead = await auditAndSaveLead(lead);
+    }
+    sendJson(res, upsert.action === 'added' ? 201 : 200, { action: upsert.action, lead });
+  });
+
+  router.post('/api/leads/import-csv', async ({ req, res }) => {
+    const body = await readJsonBody(req);
+    const rows = parseCsv(body.csv || '');
+    if (rows.length === 0) {
+      return sendJson(res, 400, { error: 'No valid CSV rows found. Include a header row (e.g., name,niche,city,phone,website).' });
+    }
+
+    let added = 0;
+    let enriched = 0;
+    let skipped = 0;
+    let hotCount = 0;
+
+    for (const row of rows.slice(0, 100)) {
+      const name = row.name || row.business || row.business_name || row.title;
+      if (!name) {
+        skipped++;
+        continue;
+      }
+      const upsert = leadsRepo.upsertOrEnrichLead({
+        name,
+        niche: row.niche || body.default_niche || 'local_service',
+        city: row.city || body.default_city || '',
+        address: row.address || '',
+        phone_raw: row.phone || row.phone_raw || row.mobile || null,
+        email: row.email || null,
+        website_url: row.website || row.website_url || row.url || null,
+        facebook_url: row.facebook || row.facebook_url || null,
+        instagram_url: row.instagram || row.instagram_url || null,
+        rating: row.rating ? Number(row.rating) : null,
+        review_count: row.reviews || row.review_count ? Number(row.reviews || row.review_count) : null,
+        source_provider: 'csv',
+      });
+      if (upsert.action === 'skipped') {
+        skipped++;
+        continue;
+      }
+      if (upsert.action === 'added') added++;
+      if (upsert.action === 'enriched') enriched++;
+
+      if (upsert.needsReaudit) {
+        const updated = await auditAndSaveLead(upsert.lead);
+        if (updated?.tier === 'Hot') hotCount++;
+      }
+    }
+
+    sendJson(res, 200, { added, enriched, skipped, hotCount });
+  });
+
+  router.get('/api/leads/:id', ({ res, params }) => {
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    sendJson(res, 200, { lead });
+  });
+
+  router.patch('/api/leads/:id', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const updated = leadsRepo.updateLead(params.id, body);
+    if (!updated) return sendJson(res, 404, { error: 'Lead not found' });
+    sendJson(res, 200, { lead: updated });
+  });
+
+  router.post('/api/leads/:id/stage', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    if (!body.stage || !VALID_STAGES.includes(body.stage)) {
+      return sendJson(res, 400, { error: `Stage must be one of: ${VALID_STAGES.join(', ')}` });
+    }
+    const lead = leadsRepo.transitionStage(params.id, body.stage, body.note || '');
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    sendJson(res, 200, { lead });
+  });
+
+  router.post('/api/leads/:id/followup', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const lead = leadsRepo.logFollowup(params.id, body.note || '');
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    sendJson(res, 200, { lead });
+  });
+
+  router.post('/api/leads/:id/snooze', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const lead = leadsRepo.snoozeFollowup(params.id, Number(body.days || 3));
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    sendJson(res, 200, { lead });
+  });
+
+  router.post('/api/leads/:id/notes', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const noteText = String(body.note || '').trim();
+    if (!noteText) return sendJson(res, 400, { error: 'Note text is required' });
+    leadsRepo.addActivity(lead.id, 'note', noteText);
+    const nextNotes = lead.notes ? `${lead.notes}\n${noteText}` : noteText;
+    const updated = leadsRepo.updateLead(lead.id, { notes: nextNotes });
+    sendJson(res, 200, { lead: updated });
+  });
+
+  router.post('/api/leads/:id/audit', async ({ res, params }) => {
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const updated = await auditAndSaveLead(lead);
+    sendJson(res, 200, { lead: updated });
+  });
+
+  router.post('/api/leads/:id/outreach', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const settings = settingsRepo.getSettings();
+    const language = body.language || settings.default_language || 'english';
+    const drafts = await generateOutreachPitches({
+      lead,
+      sender: settings,
+      language,
+      settings,
+      fetchImpl,
+    });
+    const updated = leadsRepo.saveOutreachDrafts(lead.id, drafts);
+    sendJson(res, 200, { drafts, lead: updated });
+  });
+
+  router.post('/api/leads/:id/mockup', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const settings = settingsRepo.getSettings();
+    const showBanner = body.showBanner !== false;
+    const mockup = await generatePreviewMockup({
+      lead,
+      sender: settings,
+      showBanner,
+      settings,
+      fetchImpl,
+    });
+    const updated = leadsRepo.saveMockup(lead.id, mockup);
+    sendJson(res, 200, { ...mockup, lead: updated });
+  });
+
+  // Campaigns
+  router.get('/api/campaigns', ({ res }) => {
+    const campaigns = campaignsRepo.listCampaigns();
+    const runs = campaignsRepo.listRuns(null, 20);
+    sendJson(res, 200, { campaigns, runs });
+  });
+
+  router.post('/api/campaigns', async ({ req, res }) => {
+    const body = await readJsonBody(req);
+    try {
+      const campaign = campaignsRepo.createCampaign(body);
+      sendJson(res, 201, { campaign });
+    } catch (err) {
+      sendJson(res, 400, { error: err.message });
+    }
+  });
+
+  router.patch('/api/campaigns/:id', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    try {
+      const campaign = campaignsRepo.updateCampaign(params.id, body);
+      if (!campaign) return sendJson(res, 404, { error: 'Campaign not found' });
+      sendJson(res, 200, { campaign });
+    } catch (err) {
+      sendJson(res, 400, { error: err.message });
+    }
+  });
+
+  router.delete('/api/campaigns/:id', ({ res, params }) => {
+    const ok = campaignsRepo.deleteCampaign(params.id);
+    if (!ok) return sendJson(res, 404, { error: 'Campaign not found' });
+    sendJson(res, 200, { ok: true });
+  });
+
+  router.post('/api/campaigns/:id/reset', ({ res, params }) => {
+    const campaign = campaignsRepo.resetCursor(params.id);
+    if (!campaign) return sendJson(res, 404, { error: 'Campaign not found' });
+    sendJson(res, 200, { campaign });
+  });
+
+  router.post('/api/campaigns/:id/run', async ({ res, params }) => {
+    const campaign = campaignsRepo.getCampaign(params.id);
+    if (!campaign) return sendJson(res, 404, { error: 'Campaign not found' });
+    const summary = await runCampaign({
+      campaignId: campaign.id,
+      db,
+      fetchImpl,
+      auditImpl,
+    });
+    sendJson(res, 200, { summary, campaign: campaignsRepo.getCampaign(campaign.id) });
+  });
+
+  router.post('/api/campaigns/:id/draft-hot', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const campaign = campaignsRepo.getCampaign(params.id);
+    if (!campaign) return sendJson(res, 404, { error: 'Campaign not found' });
+    const settings = settingsRepo.getSettings();
+    const language = body.language || settings.default_language || 'english';
+    const hotLeads = leadsRepo
+      .listLeads({ campaign_id: campaign.id, tier: 'Hot', stage: 'New', limit: 20 })
+      .filter((l) => !l.outreach_drafts);
+
+    let drafted = 0;
+    for (const lead of hotLeads) {
+      const drafts = await generateOutreachPitches({ lead, sender: settings, language, settings, fetchImpl });
+      leadsRepo.saveOutreachDrafts(lead.id, drafts);
+      drafted++;
+    }
+    sendJson(res, 200, { drafted });
+  });
+
+  // Settings & Quotas
+  router.get('/api/settings', ({ res }) => {
+    const settings = settingsRepo.getSettings();
+    const quotas = settingsRepo.getQuotaSummary();
+    sendJson(res, 200, { settings: sanitizeSettingsForClient(settings), quotas });
+  });
+
+  router.patch('/api/settings', async ({ req, res }) => {
+    const body = await readJsonBody(req);
+    const patch = { ...body };
+    for (const key of SECRET_SETTINGS_KEYS) {
+      if (patch[`clear_${key}`]) {
+        patch[key] = '';
+      } else if (patch[key] === '' || patch[key] === undefined) {
+        delete patch[key];
+      }
+      delete patch[`clear_${key}`];
+    }
+    const updated = settingsRepo.updateSettings(patch);
+    const quotas = settingsRepo.getQuotaSummary();
+    sendJson(res, 200, { settings: sanitizeSettingsForClient(updated), quotas });
+  });
+}
