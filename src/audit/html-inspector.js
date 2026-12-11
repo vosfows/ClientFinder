@@ -144,6 +144,10 @@ export function inspectHtml(rawHtml, baseUrl, nichePreset, currentYear = new Dat
   const ctaKeywords = nichePreset?.ctaKeywords || [];
   const hasKeywordCta = ctaKeywords.some((kw) => visibleLower.includes(kw.toLowerCase()));
   const hasNicheCta = hasBookingLink || hasKeywordCta;
+  const hasPricing =
+    /\b(pricing|price list|prices|rates|packages?|starting at|per session|menu)\b|₱\s*\d|\bphp\s*\d/i.test(
+      visibleText
+    );
 
   return {
     title,
@@ -151,6 +155,7 @@ export function inspectHtml(rawHtml, baseUrl, nichePreset, currentYear = new Dat
     isStaleCopyright,
     copyrightYear,
     hasNicheCta,
+    hasPricing,
     emails: Array.from(emails),
     phones,
     facebookUrl,

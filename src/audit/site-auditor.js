@@ -375,7 +375,7 @@ export async function auditWebsite({
     .trim()
     .slice(0, 2500);
 
-  // Polite secondary /contact page fetch if homepage had no email
+  // Polite secondary /contact page fetch (extracts contacts if missing, and verifies broken 404/410 contact links)
   let contactEmail = inspection.emails[0] || null;
   let facebookUrl = inspection.facebookUrl;
   let instagramUrl = inspection.instagramUrl;
@@ -383,28 +383,59 @@ export async function auditWebsite({
   const pickPreferredPhone = (phones) => (phones.find((p) => p.isMobile) || phones[0])?.raw || null;
   let phoneRaw = pickPreferredPhone(inspection.phones);
   let phoneIsMobile = Boolean(inspection.phones.some((p) => p.isMobile));
+  let contactLinkBroken = false;
+  let contactHttpStatus = null;
 
-  if (!contactEmail && inspection.contactPageUrl && inspection.contactPageUrl !== finalUrl) {
-    try {
-      const contactTimeout = Math.min(4000, timeoutMs);
-      const contactRes = await fetchWithRedirects(inspection.contactPageUrl, fetchImpl, contactTimeout);
-      if (contactRes.response.status >= 200 && contactRes.response.status < 300) {
-        const contactHtml = await readBodyCapped(contactRes.response, 524_288, contactTimeout);
-        const contactInsp = inspectHtml(contactHtml, contactRes.finalUrl, nichePreset, currentYear);
-        if (!contactEmail && contactInsp.emails[0]) contactEmail = contactInsp.emails[0];
-        if (!facebookUrl && contactInsp.facebookUrl) facebookUrl = contactInsp.facebookUrl;
-        if (!instagramUrl && contactInsp.instagramUrl) instagramUrl = contactInsp.instagramUrl;
-        if (!tiktokUrl && contactInsp.tiktokUrl) tiktokUrl = contactInsp.tiktokUrl;
-        const contactMobile = contactInsp.phones.find((p) => p.isMobile);
-        if (contactMobile && !phoneIsMobile) {
-          phoneRaw = contactMobile.raw;
-          phoneIsMobile = true;
-        } else if (!phoneRaw) {
-          phoneRaw = pickPreferredPhone(contactInsp.phones);
+  if (inspection.contactPageUrl && inspection.contactPageUrl !== finalUrl) {
+    const contactTimeout = Math.min(4000, timeoutMs);
+    if (!contactEmail) {
+      try {
+        const contactRes = await fetchWithRedirects(inspection.contactPageUrl, fetchImpl, contactTimeout);
+        contactHttpStatus = contactRes.response.status;
+        if (contactHttpStatus === 404 || contactHttpStatus === 410) {
+          contactLinkBroken = true;
+          await contactRes.response.body?.cancel?.().catch?.(() => {});
+        } else if (contactHttpStatus >= 200 && contactHttpStatus < 300) {
+          const contactHtml = await readBodyCapped(contactRes.response, 524_288, contactTimeout);
+          const contactInsp = inspectHtml(contactHtml, contactRes.finalUrl, nichePreset, currentYear);
+          if (!contactEmail && contactInsp.emails[0]) contactEmail = contactInsp.emails[0];
+          if (!facebookUrl && contactInsp.facebookUrl) facebookUrl = contactInsp.facebookUrl;
+          if (!instagramUrl && contactInsp.instagramUrl) instagramUrl = contactInsp.instagramUrl;
+          if (!tiktokUrl && contactInsp.tiktokUrl) tiktokUrl = contactInsp.tiktokUrl;
+          const contactMobile = contactInsp.phones.find((p) => p.isMobile);
+          if (contactMobile && !phoneIsMobile) {
+            phoneRaw = contactMobile.raw;
+            phoneIsMobile = true;
+          } else if (!phoneRaw) {
+            phoneRaw = pickPreferredPhone(contactInsp.phones);
+          }
+        } else {
+          await contactRes.response.body?.cancel?.().catch?.(() => {});
         }
+      } catch {
+        // Secondary contact fetch is best-effort; never flag broken on transient errors
       }
-    } catch {
-      // Secondary contact fetch is best-effort
+    } else {
+      // Lightweight HEAD probe strictly for verified 404/410 (never flags WAF 403, 405, 429, or timeouts)
+      const controller = new AbortController();
+      const headTimer = setTimeout(() => controller.abort(), contactTimeout);
+      try {
+        const headRes = await fetchImpl(inspection.contactPageUrl, {
+          method: 'HEAD',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: { 'User-Agent': DEFAULT_USER_AGENT },
+        });
+        contactHttpStatus = headRes.status;
+        if (headRes.status === 404 || headRes.status === 410) {
+          contactLinkBroken = true;
+        }
+        await headRes.body?.cancel?.().catch?.(() => {});
+      } catch {
+        // Ignore network/timeout errors on optional HEAD check
+      } finally {
+        clearTimeout(headTimer);
+      }
     }
   }
 
@@ -417,6 +448,8 @@ export async function auditWebsite({
     sslErrorFallback,
     isFreeSubdomain: isFreeSubdomain(finalUrl),
     isPdfOrFileOnly: false,
+    contactLinkBroken,
+    contactHttpStatus,
     inspection,
     visibleTextExcerpt,
     extractedContacts: {

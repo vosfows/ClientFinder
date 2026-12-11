@@ -1,7 +1,77 @@
+const PAGESPEED_FINDING_CODES = new Set([
+  'poor_mobile_pagespeed',
+  'moderate_mobile_pagespeed',
+  'poor_seo_pagespeed',
+]);
+
+export function buildPageSpeedFindings(mobileScore, seoScore) {
+  const findings = [];
+  let points = 0;
+
+  const mob = mobileScore != null && Number.isFinite(Number(mobileScore)) ? Math.round(Number(mobileScore)) : null;
+  const seo = seoScore != null && Number.isFinite(Number(seoScore)) ? Math.round(Number(seoScore)) : null;
+
+  if (mob !== null) {
+    if (mob < 50) {
+      points += 15;
+      findings.push({
+        code: 'poor_mobile_pagespeed',
+        label: `Poor mobile speed (${mob}/100 on Google PageSpeed)`,
+        points: 15,
+        safe_for_outreach: true,
+      });
+    } else if (mob < 70) {
+      points += 8;
+      findings.push({
+        code: 'moderate_mobile_pagespeed',
+        label: `Below-average mobile speed (${mob}/100 on Google PageSpeed)`,
+        points: 8,
+        safe_for_outreach: true,
+      });
+    }
+  }
+
+  if (seo !== null && seo < 70) {
+    points += 8;
+    findings.push({
+      code: 'poor_seo_pagespeed',
+      label: `SEO needs improvement (${seo}/100 on Google PageSpeed)`,
+      points: 8,
+      safe_for_outreach: true,
+    });
+  }
+
+  return { findings, points };
+}
+
+export function mergePageSpeedFindings({ lead = {}, mobileScore = null, seoScore = null }) {
+  const existing = Array.isArray(lead.audit_findings) ? lead.audit_findings : [];
+  let removedPts = 0;
+  const kept = [];
+  for (const f of existing) {
+    if (PAGESPEED_FINDING_CODES.has(f.code)) {
+      removedPts += Number(f.points || 0);
+    } else {
+      kept.push(f);
+    }
+  }
+
+  const ps = buildPageSpeedFindings(mobileScore, seoScore);
+  const nextScore = Math.max(0, Math.min(100, Math.round(Number(lead.score || 0) - removedPts + ps.points)));
+  const nextTier = nextScore >= 65 ? 'Hot' : nextScore >= 35 ? 'Warm' : 'Skip';
+
+  return {
+    score: nextScore,
+    tier: nextTier,
+    audit_findings: [...kept, ...ps.findings],
+  };
+}
+
 export function scoreLead({ lead = {}, auditResult = {} }) {
   const findings = [];
   const status = auditResult.websiteStatus || 'missing';
   const extracted = auditResult.extractedContacts || {};
+  const isActivelyLooking = lead.lead_intent === 'actively_looking';
 
   // Check disqualifiers first (permanently closed or poor rating with >= 10 reviews)
   const businessStatus = String(lead.business_status || '').toUpperCase();
@@ -35,18 +105,41 @@ export function scoreLead({ lead = {}, auditResult = {} }) {
     };
   }
 
-  // 1. Base Opportunity Score (Web Presence Gap)
+  // 1. Base Opportunity Score (Web Presence Gap or Active Web Intent)
   let baseScore = 0;
+  let intentPts = 0;
   let needsManualCheck = false;
 
-  if (status === 'missing') {
-    baseScore = 65;
+  if (isActivelyLooking) {
+    intentPts = 30;
     findings.push({
-      code: 'missing_website',
-      label: 'No website listed (missing web presence)',
-      points: 65,
+      code: 'actively_looking',
+      label: 'Actively looking for a web/CRM developer',
+      points: 30,
       safe_for_outreach: true,
     });
+  }
+
+  if (status === 'missing') {
+    if (isActivelyLooking) {
+      // Third-party listing host (e.g., Reddit/LinkedIn/JobStreet/FB) intentionally has website_url=null;
+      // do not falsely claim the prospect lacks a company website
+      baseScore = 35;
+      findings.push({
+        code: 'intent_source_review',
+        label: 'Public web request found — verify scope via source link before pitching',
+        points: 35,
+        safe_for_outreach: false,
+      });
+    } else {
+      baseScore = 65;
+      findings.push({
+        code: 'missing_website',
+        label: 'No website listed (missing web presence)',
+        points: 65,
+        safe_for_outreach: true,
+      });
+    }
   } else if (status === 'social_only') {
     baseScore = 60;
     findings.push({
@@ -129,6 +222,24 @@ export function scoreLead({ lead = {}, auditResult = {} }) {
           safe_for_outreach: true,
         });
       }
+      if (auditResult.contactLinkBroken) {
+        livePts += 15;
+        findings.push({
+          code: 'broken_contact_link',
+          label: `Broken contact page link (HTTP ${auditResult.contactHttpStatus || 404})`,
+          points: 15,
+          safe_for_outreach: true,
+        });
+      }
+      if (auditResult.inspection && auditResult.inspection.hasPricing === false) {
+        livePts += 8;
+        findings.push({
+          code: 'missing_pricing',
+          label: 'No visible service pricing or rates listed on homepage',
+          points: 8,
+          safe_for_outreach: true,
+        });
+      }
       if (auditResult.loadTimeMs != null && auditResult.loadTimeMs > 3500) {
         livePts += 10;
         findings.push({
@@ -140,6 +251,15 @@ export function scoreLead({ lead = {}, auditResult = {} }) {
       }
       baseScore = Math.min(80, livePts);
     }
+  }
+
+  // Verified Google PageSpeed findings (applied consistently on live non-PDF and audit_blocked sites)
+  let pagespeedPts = 0;
+  const pagespeedEligible = (status === 'live' && !auditResult.isPdfOrFileOnly) || status === 'audit_blocked';
+  if (pagespeedEligible && (lead.pagespeed_mobile != null || lead.pagespeed_seo != null)) {
+    const ps = buildPageSpeedFindings(lead.pagespeed_mobile, lead.pagespeed_seo);
+    pagespeedPts = ps.points;
+    findings.push(...ps.findings);
   }
 
   // 2. Contactability check
@@ -155,7 +275,7 @@ export function scoreLead({ lead = {}, auditResult = {} }) {
       extracted.instagramUrl
   );
 
-  // 3. Vitality & Contactability Modifier
+  // 3. Vitality & Newly Opened Modifier
   let vitality = 0;
   if (rating !== null && reviews !== null) {
     if (rating >= 4.0 && reviews >= 50) {
@@ -182,8 +302,16 @@ export function scoreLead({ lead = {}, auditResult = {} }) {
         points: 10,
         safe_for_outreach: true,
       });
+    } else if (rating >= 4.2 && reviews >= 1 && reviews <= 4) {
+      vitality = 10;
+      findings.push({
+        code: 'recently_opened',
+        label: `Recently opened / emerging business (${rating.toFixed(1)}★ from ${reviews} reviews)`,
+        points: 10,
+        safe_for_outreach: true,
+      });
     }
-  } else if (hasContact) {
+  } else if (hasContact && !isActivelyLooking) {
     // Unrated providers (OpenStreetMap / manual without rating) get neutral +5 when reachable
     vitality = 5;
   }
@@ -199,7 +327,7 @@ export function scoreLead({ lead = {}, auditResult = {} }) {
     });
   }
 
-  const finalScore = Math.max(0, Math.min(100, baseScore + vitality + contactPenalty));
+  const finalScore = Math.max(0, Math.min(100, baseScore + intentPts + pagespeedPts + vitality + contactPenalty));
   const tier = finalScore >= 65 ? 'Hot' : finalScore >= 35 ? 'Warm' : 'Skip';
 
   return {

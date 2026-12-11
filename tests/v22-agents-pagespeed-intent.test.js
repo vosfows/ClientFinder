@@ -11,6 +11,11 @@ import { createLeadsRepo } from '../src/db/leads-repo.js';
 import { runCampaign } from '../src/services/campaign-runner.js';
 import { resolveProvider } from '../src/providers/index.js';
 import { discoverSerperWeb } from '../src/providers/serper-web.js';
+import { runPageSpeedAudit } from '../src/audit/pagespeed.js';
+import { auditWebsite } from '../src/audit/site-auditor.js';
+import { scoreLead, mergePageSpeedFindings } from '../src/audit/scorer.js';
+import { analyzeWebsiteWithAi } from '../src/audit/ai-analyzer.js';
+import { generateOutreachPitches } from '../src/outreach/pitch-generator.js';
 import { APP_VERSION } from '../src/config/version.js';
 
 test('openDatabase migrates v2.2 campaign intent_query and lead intent/pagespeed columns idempotently, persists savePageSpeedResult, and filters intent=actively_looking', () => {
@@ -261,4 +266,196 @@ test('runCampaign shares serper quota for serper_web, stops at quota_serper, and
   assert.equal(campaignsRepo.getCampaign(badCamp.id).location_index, 0);
 
   db.close();
+});
+
+test('runPageSpeedAudit extracts clamped mobile/SEO scores with optional API key and handles HTTP 429 cleanly', async () => {
+  const seenUrls = [];
+  const okFetch = async (url) => {
+    seenUrls.push(String(url));
+    return new Response(
+      JSON.stringify({
+        lighthouseResult: {
+          categories: {
+            performance: { score: 0.324 },
+            seo: { score: 0.58 },
+          },
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+
+  const withKey = await runPageSpeedAudit({
+    url: 'https://glowsalon.ph',
+    apiKey: 'ps-key-123',
+    fetchImpl: okFetch,
+    nowIso: '2026-12-12T04:15:00Z',
+  });
+  assert.equal(withKey.ok, true);
+  assert.equal(withKey.mobileScore, 32);
+  assert.equal(withKey.seoScore, 58);
+  assert.equal(withKey.auditedAt, '2026-12-12T04:15:00Z');
+  assert.match(seenUrls[0], /strategy=mobile/);
+  assert.match(seenUrls[0], /key=ps-key-123/);
+
+  const noKey = await runPageSpeedAudit({ url: 'https://glowsalon.ph', fetchImpl: okFetch });
+  assert.equal(noKey.ok, true);
+  assert.doesNotMatch(seenUrls[1], /[?&]key=/);
+
+  const rateLimited = await runPageSpeedAudit({
+    url: 'https://glowsalon.ph',
+    fetchImpl: async () => new Response('Quota exceeded', { status: 429 }),
+  });
+  assert.equal(rateLimited.ok, false);
+  assert.equal(rateLimited.status, 429);
+  assert.match(rateLimited.error, /PageSpeed API key/i);
+});
+
+test('auditWebsite detects missing pricing and flags contactLinkBroken ONLY on verified 404/410, never on WAF 403, 405, or timeout (Review Focus #2)', async () => {
+  // 1) Broken /contact (404) + no pricing cues
+  const brokenFetch = async (url) => {
+    if (String(url).endsWith('/contact')) {
+      return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/html' } });
+    }
+    return new Response(
+      '<html><head><meta name="viewport" content="width=device-width"></head><body><h1>Glow Salon</h1><a href="/contact">Contact Us</a><p>Book now!</p></body></html>',
+      { status: 200, headers: { 'content-type': 'text/html' } }
+    );
+  };
+  const brokenAudit = await auditWebsite({ websiteUrl: 'https://glowsalon.ph', niche: 'salon', fetchImpl: brokenFetch });
+  assert.equal(brokenAudit.inspection.hasPricing, false);
+  assert.equal(brokenAudit.contactLinkBroken, true);
+  assert.equal(brokenAudit.contactHttpStatus, 404);
+
+  // 2) Homepage already has email + ₱ pricing; HEAD /contact returns 405 or 403 -> NEVER flagged broken
+  for (const status of [403, 405, 429]) {
+    const safeFetch = async (url) => {
+      if (String(url).endsWith('/contact')) {
+        return new Response('Blocked/Method Not Allowed', { status });
+      }
+      return new Response(
+        '<html><head><meta name="viewport" content="width=device-width"></head><body><p>Haircut ₱450 — hello@glowsalon.ph</p><a href="/contact">Contact</a></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      );
+    };
+    const safeAudit = await auditWebsite({ websiteUrl: 'https://glowsalon.ph', niche: 'salon', fetchImpl: safeFetch });
+    assert.equal(safeAudit.inspection.hasPricing, true);
+    assert.equal(safeAudit.contactLinkBroken, false, `HTTP ${status} must not be flagged as broken contact link`);
+  }
+});
+
+test('scoreLead and mergePageSpeedFindings calibrate intent suppression, broken contact, missing pricing, recently opened, and idempotent PageSpeed round-trip on live & audit_blocked sites (Review Focus #1 & #3)', () => {
+  // 1) Third-party actively_looking lead with website_url=null must NOT claim missing_website (+65)
+  const intentWithContact = scoreLead({
+    lead: { lead_intent: 'actively_looking', source_provider: 'serper_web', phone_raw: '09171234567' },
+    auditResult: { websiteStatus: 'missing', extractedContacts: {} },
+  });
+  assert.equal(intentWithContact.audit_findings.some((f) => f.code === 'missing_website'), false);
+  assert.equal(intentWithContact.audit_findings.some((f) => f.code === 'actively_looking' && f.points === 30), true);
+  assert.equal(intentWithContact.score, 65);
+  assert.equal(intentWithContact.tier, 'Hot');
+
+  const intentNoContact = scoreLead({
+    lead: { lead_intent: 'actively_looking', source_provider: 'serper_web' },
+    auditResult: { websiteStatus: 'missing', extractedContacts: {} },
+  });
+  assert.equal(intentNoContact.score, 55);
+  assert.equal(intentNoContact.tier, 'Warm');
+
+  // 2) Newly opened PH business (1..4 reviews, rating >= 4.2) gets recently_opened (+10)
+  const newlyOpened = scoreLead({
+    lead: { source_provider: 'serper', rating: 4.9, review_count: 3, phone_raw: '09171234567' },
+    auditResult: { websiteStatus: 'missing', extractedContacts: {} },
+  });
+  assert.equal(newlyOpened.audit_findings.some((f) => f.code === 'recently_opened' && f.points === 10), true);
+  assert.equal(newlyOpened.score, 75);
+
+  // 3) Live site with broken contact link (+15) and missing pricing (+8)
+  const liveAudit = {
+    websiteStatus: 'live',
+    isHttps: true,
+    isFreeSubdomain: false,
+    isPdfOrFileOnly: false,
+    contactLinkBroken: true,
+    contactHttpStatus: 404,
+    inspection: { hasViewport: true, isStaleCopyright: false, hasNicheCta: true, hasPricing: false },
+    extractedContacts: { email: 'owner@salon.ph' },
+  };
+  const liveScored = scoreLead({ lead: { rating: 4.5, review_count: 25 }, auditResult: liveAudit });
+  assert.equal(liveScored.audit_findings.some((f) => f.code === 'broken_contact_link' && f.points === 15), true);
+  assert.equal(liveScored.audit_findings.some((f) => f.code === 'missing_pricing' && f.points === 8), true);
+  assert.equal(liveScored.score, 38); // 15 + 8 + 15 vitality
+
+  // 4) Idempotent PageSpeed merge + Re-Audit round-trip parity (live & audit_blocked)
+  const merged1 = mergePageSpeedFindings({
+    lead: { score: liveScored.score, tier: liveScored.tier, audit_findings: liveScored.audit_findings },
+    mobileScore: 32,
+    seoScore: 58,
+  });
+  assert.equal(merged1.score, 61); // 38 + 15 + 8
+  const merged2 = mergePageSpeedFindings({
+    lead: { score: merged1.score, tier: merged1.tier, audit_findings: merged1.audit_findings },
+    mobileScore: 32,
+    seoScore: 58,
+  });
+  assert.equal(merged2.score, 61, 'repeated PageSpeed run must not double-count points');
+
+  const reauditedLive = scoreLead({
+    lead: { rating: 4.5, review_count: 25, pagespeed_mobile: 32, pagespeed_seo: 58 },
+    auditResult: liveAudit,
+  });
+  assert.equal(reauditedLive.score, merged1.score);
+
+  const blockedBefore = scoreLead({
+    lead: { rating: 4.8, review_count: 60, phone_raw: '09171234567' },
+    auditResult: { websiteStatus: 'audit_blocked', extractedContacts: {} },
+  });
+  const blockedMerged = mergePageSpeedFindings({
+    lead: { score: blockedBefore.score, tier: blockedBefore.tier, audit_findings: blockedBefore.audit_findings },
+    mobileScore: 32,
+    seoScore: 58,
+  });
+  const blockedReaudit = scoreLead({
+    lead: { rating: 4.8, review_count: 60, phone_raw: '09171234567', pagespeed_mobile: 32, pagespeed_seo: 58 },
+    auditResult: { websiteStatus: 'audit_blocked', extractedContacts: {} },
+  });
+  assert.equal(blockedReaudit.score, blockedMerged.score);
+  assert.equal(blockedReaudit.tier, blockedMerged.tier);
+});
+
+test('ai-analyzer and pitch-generator output recommended_service and reference active web requests instead of missing Google Maps websites for actively_looking leads (Review Focus #1)', async () => {
+  const lead = {
+    name: 'Manila Digital Agency',
+    niche: 'local_service',
+    city: 'Makati',
+    website_status: 'missing',
+    lead_intent: 'actively_looking',
+    source_url: 'https://www.reddit.com/r/phclassifieds/comments/xyz',
+    source_snippet: 'Looking for a PH developer to build a custom CRM and WordPress revamp.',
+    audit_findings: [
+      { code: 'actively_looking', label: 'Actively looking for a web/CRM developer', points: 30, safe_for_outreach: true },
+    ],
+  };
+
+  const analysis = await analyzeWebsiteWithAi({ lead, settings: {} });
+  assert.ok(analysis.recommended_service && analysis.recommended_service.length > 10);
+  assert.doesNotMatch(analysis.design_assessment, /no dedicated business website linked/i);
+
+  const enPitch = await generateOutreachPitches({
+    lead,
+    sender: { sender_name: 'Mark Kevin', sender_email: 'markkevincacho@gmail.com', sender_phone: '09454675801' },
+    language: 'english',
+    settings: {},
+  });
+  assert.doesNotMatch(enPitch.email_body, /Google listing/i);
+  assert.match(enPitch.email_body, /looking for|request|developer/i);
+
+  const tlPitch = await generateOutreachPitches({
+    lead,
+    sender: { sender_name: 'Mark Kevin', sender_email: 'markkevincacho@gmail.com', sender_phone: '09454675801' },
+    language: 'taglish',
+    settings: {},
+  });
+  assert.doesNotMatch(tlPitch.email_body, /wala pa kayong sariling website/i);
+  assert.match(tlPitch.email_body, /post|developer|project/i);
 });

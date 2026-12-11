@@ -60,6 +60,11 @@ function describeVerifiedHook(lead, safeFindings, language) {
       ? `nakita ko po yung ${lead.name} online at mukhang maganda yung reputation ninyo — may quick idea lang po ako para mas madali mag-book o mag-inquire ang clients online`
       : `came across ${lead.name} and thought a clean, mobile-first website upgrade with easy online ${preset.ctaLabel.toLowerCase()} could help convert even more local searches`;
   }
+  if (lead.lead_intent === 'actively_looking' && status === 'missing') {
+    return isTaglish
+      ? 'nakita ko po yung recent post ninyo na naghahanap ng web/CRM developer — PH-based developer po ako at willing mag-share ng mabilis na scope at timeline para sa project ninyo'
+      : 'saw your recent public post looking for a web/CRM developer — I am a PH-based developer and would be happy to share a clear scope, timeline, and sample work for your project';
+  }
   if (codes.has('missing_website') || status === 'missing') {
     return isTaglish
       ? 'napansin ko po na wala pa kayong sariling website sa Google listing ninyo'
