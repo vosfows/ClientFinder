@@ -13,6 +13,9 @@ function hasPositiveRating(candidate) {
 }
 
 function passesCampaignFilters(candidate, campaign, provider) {
+  if (provider === 'serper_web' && !campaign.rated_only) {
+    return true;
+  }
   if (provider === 'openstreetmap' && !campaign.rated_only) {
     if (candidate.rating == null && candidate.review_count == null) {
       // Unrated OpenStreetMap listings pass rating filters so Day-1 zero-card mode works
@@ -74,9 +77,11 @@ export async function runCampaign({
     };
   }
 
-  if (campaign.rated_only && provider === 'openstreetmap') {
+  if (campaign.rated_only && (provider === 'openstreetmap' || provider === 'serper_web')) {
     const errorMsg =
-      'Rated stores only requires Serper.dev or Google Places API — OpenStreetMap listings do not include ratings or reviews.';
+      provider === 'serper_web'
+        ? 'Rated stores only applies to Google Maps campaigns (Serper Maps or Google Places), not Web Intent search.'
+        : 'Rated stores only requires Serper.dev or Google Places API — OpenStreetMap listings do not include ratings or reviews.';
     campaignsRepo.recordRun({
       campaign_id: campaign.id,
       provider,
@@ -116,8 +121,9 @@ export async function runCampaign({
 
   const maxResultsPerRun = Math.max(1, campaign.max_results_per_run || 20);
   const maxApiCallsPerRun = Math.max(1, campaign.max_api_calls_per_run || 3);
+  const quotaProvider = provider === 'serper_web' ? 'serper' : provider;
   const apiKey =
-    provider === 'serper'
+    provider === 'serper' || provider === 'serper_web'
       ? settings.serper_api_key
       : provider === 'google_places'
         ? settings.google_places_api_key
@@ -131,7 +137,7 @@ export async function runCampaign({
 
     if (provider !== 'openstreetmap') {
       if (apiCallsUsed >= maxApiCallsPerRun) break;
-      if (!settingsRepo.isQuotaAvailable(provider, 1, yearMonth)) {
+      if (!settingsRepo.isQuotaAvailable(quotaProvider, 1, yearMonth)) {
         status = 'quota_reached';
         break;
       }
@@ -155,6 +161,7 @@ export async function runCampaign({
       result = await adapter({
         niche: campaign.niche,
         location,
+        intentQuery: campaign.intent_query || '',
         pageOffset,
         maxResults: maxResultsPerRun - (added + enriched),
         maxPages: remainingCap,
@@ -171,7 +178,7 @@ export async function runCampaign({
 
     if (result.apiCallsUsed > 0) {
       apiCallsUsed += result.apiCallsUsed;
-      settingsRepo.incrementUsage(provider, result.apiCallsUsed, yearMonth);
+      settingsRepo.incrementUsage(quotaProvider, result.apiCallsUsed, yearMonth);
     }
     if (result.partialError) {
       errors.push(`${location}: ${result.partialError}`);
