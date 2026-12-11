@@ -42,8 +42,12 @@ function hydrateLead(row) {
     ...row,
     phone_is_mobile: Boolean(row.phone_is_mobile),
     needs_manual_check: Boolean(row.needs_manual_check),
+    do_not_contact: Boolean(row.do_not_contact),
+    email_sequence_enabled: Boolean(row.email_sequence_enabled),
     audit_findings: safeJsonParse(row.audit_findings_json, []),
     outreach_drafts: safeJsonParse(row.outreach_drafts_json, null),
+    ai_analysis: safeJsonParse(row.ai_analysis_json, null),
+    proposal_brief: safeJsonParse(row.proposal_brief_json, null),
   };
 }
 
@@ -479,14 +483,220 @@ export function createLeadsRepo(db) {
     return getLead(existing.id);
   }
 
+  function saveAiAnalysis(id, analysis, nowIso = new Date().toISOString()) {
+    const existing = selectById.get(Number(id));
+    if (!existing) return null;
+    db.prepare('UPDATE leads SET ai_analysis_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(analysis),
+      nowIso,
+      existing.id
+    );
+    addActivity(existing.id, 'ai_analysis', `Completed website analysis (${analysis.source || 'local'})`, nowIso);
+    return getLead(existing.id);
+  }
+
+  function saveProposalBrief(id, brief, nowIso = new Date().toISOString()) {
+    const existing = selectById.get(Number(id));
+    if (!existing) return null;
+    db.prepare('UPDATE leads SET proposal_brief_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(brief),
+      nowIso,
+      existing.id
+    );
+    addActivity(existing.id, 'proposal_brief', `Generated Call-Prep & Proposal Brief (${brief.recommended_package?.name || 'Custom'})`, nowIso);
+    return getLead(existing.id);
+  }
+
+  function markOptOut(id, reason = 'Manual opt-out', nowIso = new Date().toISOString()) {
+    const existing = selectById.get(Number(id));
+    if (!existing) return null;
+    db.prepare(`
+      UPDATE leads
+      SET do_not_contact = 1, opt_out_reason = ?, email_sequence_enabled = 0,
+          next_followup_at = NULL, stage = 'Lost', updated_at = ?
+      WHERE id = ?
+    `).run(String(reason || 'Opted out'), nowIso, existing.id);
+    addActivity(existing.id, 'opt_out', `Do Not Contact locked: ${reason}`, nowIso);
+    return getLead(existing.id);
+  }
+
+  function markReplied(id, summary = 'Reply received', nowIso = new Date().toISOString()) {
+    const existing = selectById.get(Number(id));
+    if (!existing) return null;
+    db.prepare(`
+      UPDATE leads
+      SET replied_at = COALESCE(replied_at, ?), email_sequence_enabled = 0,
+          next_followup_at = NULL, stage = 'Replied', updated_at = ?
+      WHERE id = ?
+    `).run(nowIso, nowIso, existing.id);
+    addActivity(existing.id, 'replied', summary, nowIso);
+    return getLead(existing.id);
+  }
+
+  function bookConsultation(id, { consultationAt, meetingLink = '', note = '' }, nowIso = new Date().toISOString()) {
+    const existing = selectById.get(Number(id));
+    if (!existing) return null;
+    if (!consultationAt || Number.isNaN(Date.parse(consultationAt))) {
+      throw new Error('Valid consultation date/time is required');
+    }
+    const iso = new Date(consultationAt).toISOString();
+    const cleanLink = meetingLink ? normalizeWebsiteUrl(meetingLink) || String(meetingLink).trim() : null;
+    db.prepare(`
+      UPDATE leads
+      SET consultation_at = ?, meeting_link = ?, stage = 'Call Booked',
+          email_sequence_enabled = 0, next_followup_at = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(iso, cleanLink, nowIso, existing.id);
+    const summary = note ? `Booked consultation for ${iso.slice(0, 16)}: ${note}` : `Booked consultation for ${iso.slice(0, 16)}`;
+    addActivity(existing.id, 'consultation_booked', summary, nowIso);
+    return getLead(existing.id);
+  }
+
+  function recordEmailSent({
+    leadId,
+    sequenceStep = 0,
+    toEmail,
+    subject,
+    messageId = null,
+    status = 'sent',
+    errorMessage = null,
+    nowIso = new Date().toISOString(),
+  }) {
+    const sentDate = String(nowIso).slice(0, 10);
+    db.prepare(`
+      INSERT INTO email_send_log (
+        lead_id, sequence_step, to_email, subject, message_id, status, error_message, sent_date, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      Number(leadId),
+      Number(sequenceStep),
+      String(toEmail),
+      String(subject || ''),
+      messageId,
+      status,
+      errorMessage,
+      sentDate,
+      nowIso
+    );
+
+    if (status === 'sent') {
+      const existing = selectById.get(Number(leadId));
+      if (existing) {
+        if (sequenceStep === 0) {
+          db.prepare(`
+            UPDATE leads
+            SET stage = 'Contacted',
+                contacted_at = COALESCE(contacted_at, ?),
+                last_emailed_at = ?,
+                email_sequence_enabled = 1,
+                email_message_id = ?,
+                email_thread_subject = ?,
+                next_followup_at = ?,
+                updated_at = ?
+            WHERE id = ?
+          `).run(nowIso, nowIso, messageId, subject, addDaysIso(nowIso, 3), nowIso, existing.id);
+          addActivity(existing.id, 'email_sent', `Sent initial email to ${toEmail} (auto follow-ups enabled)`, nowIso);
+        } else {
+          const nextCount = Math.max(Number(existing.followup_count || 0) + 1, Number(sequenceStep));
+          const nextFollowup = nextCount === 1 ? addDaysIso(nowIso, 4) : null;
+          db.prepare(`
+            UPDATE leads
+            SET followup_count = ?,
+                last_emailed_at = ?,
+                email_message_id = COALESCE(?, email_message_id),
+                next_followup_at = ?,
+                updated_at = ?
+            WHERE id = ?
+          `).run(nextCount, nowIso, messageId, nextFollowup, nowIso, existing.id);
+          addActivity(existing.id, 'email_followup_sent', `Sent automated follow-up #${sequenceStep} to ${toEmail}`, nowIso);
+        }
+      }
+    }
+    return getLead(leadId);
+  }
+
+  function hasSentSequenceStep(leadId, sequenceStep) {
+    const row = db
+      .prepare("SELECT 1 AS hit FROM email_send_log WHERE lead_id = ? AND sequence_step = ? AND status = 'sent' LIMIT 1")
+      .get(Number(leadId), Number(sequenceStep));
+    return Boolean(row);
+  }
+
+  function getDailySentCount(dateStr = new Date().toISOString().slice(0, 10)) {
+    const row = db
+      .prepare("SELECT COUNT(*) AS c FROM email_send_log WHERE sent_date = ? AND status = 'sent'")
+      .get(String(dateStr).slice(0, 10));
+    return Number(row?.c || 0);
+  }
+
+  function listActiveEmailLeads() {
+    return db
+      .prepare(`
+        SELECT * FROM leads
+        WHERE stage = 'Contacted'
+          AND do_not_contact = 0
+          AND email_sequence_enabled = 1
+          AND email IS NOT NULL AND TRIM(email) != ''
+        ORDER BY last_emailed_at ASC, id ASC
+      `)
+      .all()
+      .map(hydrateLead);
+  }
+
+  function listDueEmailFollowups(nowIso = new Date().toISOString()) {
+    return db
+      .prepare(`
+        SELECT * FROM leads
+        WHERE stage = 'Contacted'
+          AND do_not_contact = 0
+          AND email_sequence_enabled = 1
+          AND followup_count < 2
+          AND email IS NOT NULL AND TRIM(email) != ''
+          AND next_followup_at IS NOT NULL
+          AND next_followup_at <= ?
+        ORDER BY next_followup_at ASC, score DESC
+        LIMIT 50
+      `)
+      .all(nowIso)
+      .map(hydrateLead);
+  }
+
+  function listAutoInitialCandidates(limit = 20) {
+    return db
+      .prepare(`
+        SELECT * FROM leads
+        WHERE stage = 'New'
+          AND tier = 'Hot'
+          AND do_not_contact = 0
+          AND needs_manual_check = 0
+          AND email IS NOT NULL AND TRIM(email) != ''
+        ORDER BY score DESC, COALESCE(review_count, 0) DESC, id ASC
+        LIMIT ?
+      `)
+      .all(limit)
+      .map(hydrateLead);
+  }
+
   function getTodayQueue(nowIso = new Date().toISOString()) {
-    const endOfDay = `${String(nowIso).slice(0, 10)}T23:59:59.999Z`;
+    const todayPrefix = String(nowIso).slice(0, 10);
+    const startOfDay = `${todayPrefix}T00:00:00.000Z`;
+    const endOfDay = `${todayPrefix}T23:59:59.999Z`;
     const weekAgo = addDaysIso(nowIso, -7);
+
+    const upcomingConsultations = db
+      .prepare(`
+        SELECT * FROM leads
+        WHERE stage = 'Call Booked' AND consultation_at IS NOT NULL AND consultation_at >= ?
+        ORDER BY consultation_at ASC
+        LIMIT 20
+      `)
+      .all(startOfDay)
+      .map(hydrateLead);
 
     const followupsDue = db
       .prepare(`
         SELECT * FROM leads
-        WHERE stage = 'Contacted' AND next_followup_at IS NOT NULL AND next_followup_at <= ?
+        WHERE stage = 'Contacted' AND do_not_contact = 0 AND next_followup_at IS NOT NULL AND next_followup_at <= ?
         ORDER BY next_followup_at ASC, score DESC
         LIMIT 50
       `)
@@ -496,7 +706,7 @@ export function createLeadsRepo(db) {
     const hotLeads = db
       .prepare(`
         SELECT * FROM leads
-        WHERE stage = 'New' AND tier = 'Hot'
+        WHERE stage = 'New' AND tier = 'Hot' AND do_not_contact = 0
         ORDER BY score DESC, COALESCE(review_count, 0) DESC, id DESC
         LIMIT 30
       `)
@@ -504,7 +714,7 @@ export function createLeadsRepo(db) {
       .map(hydrateLead);
 
     const metrics = {
-      hotReady: db.prepare("SELECT COUNT(*) AS c FROM leads WHERE stage = 'New' AND tier = 'Hot'").get().c,
+      hotReady: db.prepare("SELECT COUNT(*) AS c FROM leads WHERE stage = 'New' AND tier = 'Hot' AND do_not_contact = 0").get().c,
       followupsDue: followupsDue.length,
       contactedThisWeek: db
         .prepare("SELECT COUNT(*) AS c FROM leads WHERE contacted_at IS NOT NULL AND contacted_at >= ?")
@@ -515,10 +725,12 @@ export function createLeadsRepo(db) {
       manualCheckCount: db
         .prepare("SELECT COUNT(*) AS c FROM leads WHERE needs_manual_check = 1 AND stage = 'New'")
         .get().c,
+      upcomingConsultations: upcomingConsultations.length,
+      emailsSentToday: getDailySentCount(todayPrefix),
       totalLeads: db.prepare('SELECT COUNT(*) AS c FROM leads').get().c,
     };
 
-    return { followupsDue, hotLeads, metrics };
+    return { upcomingConsultations, followupsDue, hotLeads, metrics };
   }
 
   return {
@@ -533,6 +745,17 @@ export function createLeadsRepo(db) {
     saveAuditResult,
     saveOutreachDrafts,
     saveMockup,
+    saveAiAnalysis,
+    saveProposalBrief,
+    markOptOut,
+    markReplied,
+    bookConsultation,
+    recordEmailSent,
+    hasSentSequenceStep,
+    getDailySentCount,
+    listActiveEmailLeads,
+    listDueEmailFollowups,
+    listAutoInitialCandidates,
     getTodayQueue,
   };
 }

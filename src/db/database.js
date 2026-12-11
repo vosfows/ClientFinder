@@ -19,6 +19,22 @@ export const DEFAULT_SETTINGS = {
   openai_model: 'gpt-4o-mini',
   quota_google_places: '800',
   quota_serper: '2000',
+  smtp_host: 'smtp.gmail.com',
+  smtp_port: '465',
+  smtp_user: '',
+  smtp_pass: '',
+  imap_host: 'imap.gmail.com',
+  imap_port: '993',
+  imap_user: '',
+  imap_pass: '',
+  daily_email_cap: '15',
+  email_send_delay_sec: '20',
+  auto_send_initial: '0',
+  auto_followup_interval_min: '0',
+  booking_url: '',
+  package_starter_price: '₱12,000 – ₱18,000',
+  package_growth_price: '₱22,000 – ₱35,000',
+  package_custom_price: '₱40,000 – ₱65,000',
 };
 
 const SCHEMA_SQL = `
@@ -146,7 +162,47 @@ CREATE TABLE IF NOT EXISTS lead_activities (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_lead_activities_lead ON lead_activities(lead_id, created_at);
+
+CREATE TABLE IF NOT EXISTS email_send_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+  sequence_step INTEGER NOT NULL DEFAULT 0,
+  to_email TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  message_id TEXT,
+  status TEXT NOT NULL DEFAULT 'sent',
+  error_message TEXT,
+  sent_date TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_send_log_date_status ON email_send_log(sent_date, status);
+CREATE INDEX IF NOT EXISTS idx_email_send_log_lead_step ON email_send_log(lead_id, sequence_step, status);
 `;
+
+const V2_LEADS_COLUMNS = [
+  ['ai_analysis_json', 'TEXT'],
+  ['do_not_contact', 'INTEGER NOT NULL DEFAULT 0'],
+  ['opt_out_reason', 'TEXT'],
+  ['replied_at', 'TEXT'],
+  ['email_sequence_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['email_message_id', 'TEXT'],
+  ['email_thread_subject', 'TEXT'],
+  ['last_emailed_at', 'TEXT'],
+  ['consultation_at', 'TEXT'],
+  ['meeting_link', 'TEXT'],
+  ['proposal_brief_json', 'TEXT'],
+];
+
+function applyV2Migrations(db) {
+  const existingCols = new Set(db.prepare('PRAGMA table_info(leads)').all().map((c) => c.name));
+  for (const [colName, colDef] of V2_LEADS_COLUMNS) {
+    if (!existingCols.has(colName)) {
+      db.exec(`ALTER TABLE leads ADD COLUMN ${colName} ${colDef};`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_consultation ON leads(consultation_at);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_email_seq ON leads(stage, do_not_contact, email_sequence_enabled);');
+}
 
 export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   if (dbPath !== ':memory:') {
@@ -162,6 +218,7 @@ export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
+  applyV2Migrations(db);
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {

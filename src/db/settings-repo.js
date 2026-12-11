@@ -1,6 +1,14 @@
 import { DEFAULT_SETTINGS } from './database.js';
 
-const NUMERIC_KEYS = new Set(['quota_google_places', 'quota_serper']);
+const NUMERIC_KEYS = new Set([
+  'quota_google_places',
+  'quota_serper',
+  'smtp_port',
+  'imap_port',
+  'daily_email_cap',
+  'email_send_delay_sec',
+  'auto_followup_interval_min',
+]);
 const ALLOWED_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
 
 export function currentYearMonth(nowIso = new Date().toISOString()) {
@@ -78,6 +86,43 @@ export function createSettingsRepo(db) {
     };
   }
 
+  function getResolvedMailConfig(settings = getSettings()) {
+    const smtpHost = String(settings.smtp_host || '').trim();
+    const smtpPort = Number(settings.smtp_port || 465);
+    const smtpUser = String(settings.smtp_user || '').trim();
+    const smtpPass = String(settings.smtp_pass || '').trim();
+
+    const imapHost = String(settings.imap_host || '').trim();
+    const imapPort = Number(settings.imap_port || 993);
+    // Inherit smtp_user/smtp_pass ONLY when imap_host is non-empty
+    const imapUser = imapHost ? String(settings.imap_user || '').trim() || smtpUser : '';
+    const imapPass = imapHost ? String(settings.imap_pass || '').trim() || smtpPass : '';
+
+    // Route From & Reply-To to smtp_user when it is an email address so replies arrive in polled inbox
+    const fromEmail = smtpUser.includes('@') ? smtpUser : String(settings.sender_email || '').trim();
+    const fromName = String(settings.sender_name || 'Mark Kevin').trim();
+
+    return {
+      smtpHost,
+      smtpPort,
+      smtpUser,
+      smtpPass,
+      imapHost,
+      imapPort,
+      imapUser,
+      imapPass,
+      fromEmail,
+      fromName,
+      dailyEmailCap: Math.max(1, Number(settings.daily_email_cap || 15)),
+      sendDelaySec: Math.max(0, Number(settings.email_send_delay_sec ?? 20)),
+      autoSendInitial: String(settings.auto_send_initial || '0') === '1',
+      autoFollowupIntervalMin: Math.max(0, Number(settings.auto_followup_interval_min || 0)),
+      bookingUrl: String(settings.booking_url || '').trim(),
+      smtpConfigured: Boolean(smtpHost && smtpUser && smtpPass && fromEmail),
+      imapConfigured: Boolean(imapHost && imapUser && imapPass),
+    };
+  }
+
   return {
     getSettings,
     updateSettings,
@@ -86,5 +131,6 @@ export function createSettingsRepo(db) {
     getQuotaCap,
     isQuotaAvailable,
     getQuotaSummary,
+    getResolvedMailConfig,
   };
 }
