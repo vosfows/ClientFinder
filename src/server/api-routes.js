@@ -5,13 +5,26 @@ import { createCampaignsRepo } from '../db/campaigns-repo.js';
 import { createLeadsRepo, VALID_STAGES } from '../db/leads-repo.js';
 import { auditWebsite } from '../audit/site-auditor.js';
 import { scoreLead } from '../audit/scorer.js';
+import { analyzeWebsiteWithAi } from '../audit/ai-analyzer.js';
 import { runCampaign } from '../services/campaign-runner.js';
 import { generateOutreachPitches } from '../outreach/pitch-generator.js';
 import { generatePreviewMockup } from '../outreach/mockup-generator.js';
+import { generateProposalBrief } from '../outreach/proposal-generator.js';
+import { verifySmtpConnection } from '../email/smtp-client.js';
+import { verifyImapConnection } from '../email/imap-client.js';
+import { sendDirectLeadEmail, runFollowupCycle } from '../services/followup-engine.js';
+import { buildConsultationIcs } from '../utils/ics.js';
 import { parseCsv, toCsv } from '../utils/csv.js';
 import { readJsonBody, sendJson, sendText } from './router.js';
 
-const SECRET_SETTINGS_KEYS = ['serper_api_key', 'google_places_api_key', 'gemini_api_key', 'openai_api_key'];
+const SECRET_SETTINGS_KEYS = [
+  'serper_api_key',
+  'google_places_api_key',
+  'gemini_api_key',
+  'openai_api_key',
+  'smtp_pass',
+  'imap_pass',
+];
 
 function sanitizeSettingsForClient(settings) {
   const safe = { ...settings };
@@ -19,6 +32,8 @@ function sanitizeSettingsForClient(settings) {
   safe.has_google_places_key = Boolean(settings.google_places_api_key);
   safe.has_gemini_key = Boolean(settings.gemini_api_key);
   safe.has_openai_key = Boolean(settings.openai_api_key);
+  safe.has_smtp_pass = Boolean(settings.smtp_pass);
+  safe.has_imap_pass = Boolean(settings.imap_pass);
   for (const k of SECRET_SETTINGS_KEYS) {
     safe[k] = '';
   }
@@ -31,19 +46,22 @@ function isLocalHostHeader(hostHeader) {
   return /^127\.0\.0\.1(:\d+)?$/.test(host) || /^localhost(:\d+)?$/.test(host) || /^\[::1\](:\d+)?$/.test(host);
 }
 
-export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite, onShutdown = null }) {
+export function registerApiRoutes(
+  router,
+  { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite, onShutdown = null, mailDeps = {} }
+) {
   const settingsRepo = createSettingsRepo(db);
   const campaignsRepo = createCampaignsRepo(db);
   const leadsRepo = createLeadsRepo(db);
 
-  async function auditAndSaveLead(lead) {
+  async function auditAndSaveLead(lead, { runAiIfKeyed = false } = {}) {
     const auditResult = await auditImpl({
       websiteUrl: lead.website_url,
       niche: lead.niche,
       fetchImpl,
     });
     const scored = scoreLead({ lead, auditResult });
-    return leadsRepo.saveAuditResult(lead.id, {
+    let saved = leadsRepo.saveAuditResult(lead.id, {
       website_status: auditResult.websiteStatus,
       final_url: auditResult.finalUrl,
       http_status: auditResult.httpStatus,
@@ -54,6 +72,14 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
       audit_findings: scored.audit_findings,
       extracted_contacts: auditResult.extractedContacts,
     });
+    if (runAiIfKeyed && auditResult.websiteStatus === 'live') {
+      const settings = settingsRepo.getSettings();
+      if (settings.gemini_api_key || settings.openai_api_key) {
+        const analysis = await analyzeWebsiteWithAi({ lead: saved, auditResult, settings, fetchImpl });
+        saved = leadsRepo.saveAiAnalysis(saved.id, analysis);
+      }
+    }
+    return saved;
   }
 
   router.get('/api/health', ({ res }) => {
@@ -79,7 +105,19 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
   router.get('/api/queue', ({ res }) => {
     const queue = leadsRepo.getTodayQueue();
     const quotas = settingsRepo.getQuotaSummary();
-    sendJson(res, 200, { ...queue, quotas });
+    const mailConfig = settingsRepo.getResolvedMailConfig();
+    sendJson(res, 200, {
+      ...queue,
+      quotas,
+      mail: {
+        smtpConfigured: mailConfig.smtpConfigured,
+        imapConfigured: mailConfig.imapConfigured,
+        dailyEmailCap: mailConfig.dailyEmailCap,
+        emailsSentToday: queue.metrics.emailsSentToday,
+        fromEmail: mailConfig.fromEmail,
+        bookingUrl: mailConfig.bookingUrl,
+      },
+    });
   });
 
   router.get('/api/leads', ({ res, query }) => {
@@ -171,7 +209,7 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
 
     let lead = upsert.lead;
     if (upsert.needsReaudit) {
-      lead = await auditAndSaveLead(lead);
+      lead = await auditAndSaveLead(lead, { runAiIfKeyed: true });
     }
     sendJson(res, upsert.action === 'added' ? 201 : 200, { action: upsert.action, lead });
   });
@@ -276,8 +314,114 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
   router.post('/api/leads/:id/audit', async ({ res, params }) => {
     const lead = leadsRepo.getLead(params.id);
     if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
-    const updated = await auditAndSaveLead(lead);
+    const updated = await auditAndSaveLead(lead, { runAiIfKeyed: true });
     sendJson(res, 200, { lead: updated });
+  });
+
+  router.post('/api/leads/:id/analyze', async ({ res, params }) => {
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const settings = settingsRepo.getSettings();
+    let auditResult = null;
+    if (lead.website_url && lead.website_status === 'live') {
+      try {
+        auditResult = await auditImpl({ websiteUrl: lead.website_url, niche: lead.niche, fetchImpl });
+      } catch {
+        auditResult = null;
+      }
+    }
+    const analysis = await analyzeWebsiteWithAi({ lead, auditResult, settings, fetchImpl });
+    const updated = leadsRepo.saveAiAnalysis(lead.id, analysis);
+    sendJson(res, 200, { analysis, lead: updated });
+  });
+
+  router.post('/api/leads/:id/send-email', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    try {
+      const result = await sendDirectLeadEmail({
+        leadId: params.id,
+        db,
+        sequenceStep: Number(body.sequenceStep || 0),
+        smtpSendImpl: mailDeps.smtpSendImpl,
+        resolveMxImpl: mailDeps.resolveMxImpl,
+        fetchImpl,
+      });
+      sendJson(res, 200, result);
+    } catch (err) {
+      const status = err.message === 'Lead not found' ? 404 : 400;
+      sendJson(res, status, { error: err.message });
+    }
+  });
+
+  router.post('/api/leads/:id/opt-out', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    const lead = leadsRepo.markOptOut(params.id, body.reason || 'Manual opt-out');
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    sendJson(res, 200, { lead });
+  });
+
+  router.post('/api/leads/:id/book-call', async ({ req, res, params }) => {
+    const body = await readJsonBody(req);
+    try {
+      const settings = settingsRepo.getSettings();
+      const lead = leadsRepo.bookConsultation(params.id, {
+        consultationAt: body.consultationAt || body.consultation_at,
+        meetingLink: body.meetingLink || body.meeting_link || settings.booking_url || '',
+        note: body.note || '',
+      });
+      if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+      sendJson(res, 200, { lead });
+    } catch (err) {
+      sendJson(res, 400, { error: err.message });
+    }
+  });
+
+  router.get('/api/leads/:id/consultation.ics', ({ res, params }) => {
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    if (!lead.consultation_at) return sendJson(res, 400, { error: 'No consultation booked for this lead yet' });
+    const settings = settingsRepo.getSettings();
+    const ics = buildConsultationIcs({ lead, sender: settings });
+    const safeName = String(lead.name || 'consultation')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40);
+    sendText(res, 200, ics, 'text/calendar; charset=utf-8', {
+      'Content-Disposition': `attachment; filename="${safeName || 'consultation'}.ics"`,
+    });
+  });
+
+  router.post('/api/leads/:id/proposal', async ({ res, params }) => {
+    const lead = leadsRepo.getLead(params.id);
+    if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+    const settings = settingsRepo.getSettings();
+    const brief = await generateProposalBrief({ lead, sender: settings, settings, fetchImpl });
+    const updated = leadsRepo.saveProposalBrief(lead.id, brief);
+    sendJson(res, 200, { brief, lead: updated });
+  });
+
+  router.post('/api/followups/run', async ({ res }) => {
+    const summary = await runFollowupCycle({
+      db,
+      smtpSendImpl: mailDeps.smtpSendImpl,
+      imapCheckImpl: mailDeps.imapCheckImpl,
+      resolveMxImpl: mailDeps.resolveMxImpl,
+      fetchImpl,
+      skipDelay: Boolean(mailDeps.skipDelay),
+    });
+    sendJson(res, 200, { summary });
+  });
+
+  router.post('/api/settings/test-mail', async ({ res }) => {
+    const mailConfig = settingsRepo.getResolvedMailConfig();
+    const smtpCheck = mailDeps.verifySmtpImpl || verifySmtpConnection;
+    const imapCheck = mailDeps.verifyImapImpl || verifyImapConnection;
+    const smtp = await smtpCheck(mailConfig);
+    const imap = mailConfig.imapHost
+      ? await imapCheck(mailConfig)
+      : { ok: false, error: 'IMAP host is blank (required for automated reply-checked follow-ups)' };
+    sendJson(res, 200, { smtp, imap, fromEmail: mailConfig.fromEmail });
   });
 
   router.post('/api/leads/:id/outreach', async ({ req, res, params }) => {
@@ -307,6 +451,7 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
       lead,
       sender: settings,
       showBanner,
+      bookingUrl: settings.booking_url || '',
       settings,
       fetchImpl,
     });
@@ -398,7 +543,7 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
     for (const key of SECRET_SETTINGS_KEYS) {
       if (patch[`clear_${key}`]) {
         patch[key] = '';
-      } else if (patch[key] === '' || patch[key] === undefined) {
+      } else if (patch[key] === undefined || String(patch[key]).trim() === '') {
         delete patch[key];
       }
       delete patch[`clear_${key}`];

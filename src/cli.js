@@ -6,6 +6,7 @@ import { createSettingsRepo } from './db/settings-repo.js';
 import { createLeadsRepo } from './db/leads-repo.js';
 import { auditWebsite } from './audit/site-auditor.js';
 import { runCampaign, runAllScheduledCampaigns } from './services/campaign-runner.js';
+import { runFollowupCycle } from './services/followup-engine.js';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -23,6 +24,7 @@ export async function runCli(
     dbPath = DEFAULT_DB_PATH,
     fetchImpl = globalThis.fetch,
     auditImpl = auditWebsite,
+    mailDeps = {},
     stdout = (s) => process.stdout.write(s),
     stderr = (s) => process.stderr.write(s),
   } = {}
@@ -34,12 +36,16 @@ export async function runCli(
   try {
     if (cmd === 'status') {
       const queue = createLeadsRepo(db).getTodayQueue();
-      const quotas = createSettingsRepo(db).getQuotaSummary();
+      const settingsRepo = createSettingsRepo(db);
+      const quotas = settingsRepo.getQuotaSummary();
+      const mail = settingsRepo.getResolvedMailConfig();
       stdout(
         [
           'PH Client Finder — Status',
           `Hot leads ready: ${queue.metrics.hotReady}`,
           `Follow-ups due today: ${queue.metrics.followupsDue}`,
+          `Upcoming consultations: ${queue.metrics.upcomingConsultations}`,
+          `Emails sent today: ${queue.metrics.emailsSentToday}/${mail.dailyEmailCap}`,
           `Needs manual check: ${queue.metrics.manualCheckCount}`,
           `Contacted this week: ${queue.metrics.contactedThisWeek}`,
           `Replies / Calls / Won: ${queue.metrics.repliesAndCalls}`,
@@ -48,6 +54,29 @@ export async function runCli(
         ].join('\n') + '\n'
       );
       return 0;
+    }
+
+    if (cmd === 'run-followups') {
+      const res = await runFollowupCycle({
+        db,
+        smtpSendImpl: mailDeps.smtpSendImpl,
+        imapCheckImpl: mailDeps.imapCheckImpl,
+        resolveMxImpl: mailDeps.resolveMxImpl,
+        fetchImpl,
+        skipDelay: Boolean(mailDeps.skipDelay),
+      });
+      stdout(
+        [
+          `Follow-up cycle status: ${res.status}`,
+          `Replies detected: ${res.repliesDetected} | Opt-outs locked: ${res.optOutsDetected}`,
+          `Follow-ups sent: ${res.followupsSent} | Initial emails sent: ${res.initialsSent} | Skipped: ${res.skipped}`,
+          `Daily email usage: ${res.dailyUsed}/${res.dailyCap}`,
+        ].join('\n') + '\n'
+      );
+      if (res.errors.length) {
+        stderr(`Errors: ${res.errors.join('; ')}\n`);
+      }
+      return res.status === 'imap_error' ? 1 : 0;
     }
 
     if (cmd === 'run') {
@@ -82,7 +111,7 @@ export async function runCli(
       return 0;
     }
 
-    stderr(`Unknown command "${cmd}". Available: status, run --campaign <id>, run-all-scheduled\n`);
+    stderr(`Unknown command "${cmd}". Available: status, run --campaign <id>, run-all-scheduled, run-followups\n`);
     return 1;
   } finally {
     db.close();

@@ -4,7 +4,9 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openDatabase } from '../db/database.js';
+import { createSettingsRepo } from '../db/settings-repo.js';
 import { auditWebsite } from '../audit/site-auditor.js';
+import { runFollowupCycle } from '../services/followup-engine.js';
 import { createRouter, sendJson, sendText, serveStatic } from './router.js';
 import { registerApiRoutes } from './api-routes.js';
 
@@ -26,10 +28,43 @@ export function createAppServer({
   fetchImpl = globalThis.fetch,
   auditImpl = auditWebsite,
   onShutdown = null,
+  mailDeps = {},
+  enableBackgroundFollowups = false,
 } = {}) {
   const db = openDatabase(dbPath);
   const router = createRouter();
-  registerApiRoutes(router, { db, fetchImpl, auditImpl, onShutdown });
+  registerApiRoutes(router, { db, fetchImpl, auditImpl, onShutdown, mailDeps });
+
+  let bgTimer = null;
+  let bgRunning = false;
+  let lastBgRunMs = 0;
+
+  if (enableBackgroundFollowups) {
+    bgTimer = setInterval(async () => {
+      if (bgRunning) return;
+      const mailConfig = createSettingsRepo(db).getResolvedMailConfig();
+      const intervalMin = mailConfig.autoFollowupIntervalMin;
+      if (!intervalMin || intervalMin <= 0 || !mailConfig.smtpConfigured || !mailConfig.imapConfigured) return;
+      if (Date.now() - lastBgRunMs < intervalMin * 60_000) return;
+
+      bgRunning = true;
+      lastBgRunMs = Date.now();
+      try {
+        await runFollowupCycle({
+          db,
+          smtpSendImpl: mailDeps.smtpSendImpl,
+          imapCheckImpl: mailDeps.imapCheckImpl,
+          resolveMxImpl: mailDeps.resolveMxImpl,
+          fetchImpl,
+        });
+      } catch (err) {
+        console.error(`[followups] background check error: ${err.message}`);
+      } finally {
+        bgRunning = false;
+      }
+    }, 60_000);
+    bgTimer.unref?.();
+  }
 
   async function requestListener(req, res) {
     try {
@@ -106,6 +141,10 @@ export function createAppServer({
 
   function close() {
     return new Promise((resolve) => {
+      if (bgTimer) {
+        clearInterval(bgTimer);
+        bgTimer = null;
+      }
       const finish = () => {
         try {
           db.close();
@@ -128,6 +167,7 @@ export function createAppServer({
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   let appRef = null;
   appRef = createAppServer({
+    enableBackgroundFollowups: true,
     onShutdown: () => {
       setTimeout(() => {
         appRef.close().then(() => process.exit(0));
