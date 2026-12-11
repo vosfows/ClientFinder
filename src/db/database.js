@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   provider TEXT NOT NULL DEFAULT 'auto',
   min_rating REAL NOT NULL DEFAULT 0,
   min_reviews INTEGER NOT NULL DEFAULT 0,
+  rated_only INTEGER NOT NULL DEFAULT 0,
   max_results_per_run INTEGER NOT NULL DEFAULT 20,
   max_api_calls_per_run INTEGER NOT NULL DEFAULT 3,
   schedule_enabled INTEGER NOT NULL DEFAULT 0,
@@ -341,6 +342,13 @@ function backfillGeoAccuracy(db, batchSize = 500) {
   }
 }
 
+function applyCampaignMigrations(db) {
+  const existingCols = new Set(db.prepare('PRAGMA table_info(campaigns)').all().map((c) => c.name));
+  if (!existingCols.has('rated_only')) {
+    db.exec('ALTER TABLE campaigns ADD COLUMN rated_only INTEGER NOT NULL DEFAULT 0;');
+  }
+}
+
 export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   if (dbPath !== ':memory:') {
     const resolved = path.resolve(dbPath);
@@ -355,6 +363,7 @@ export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
+  applyCampaignMigrations(db);
   applyV2Migrations(db);
   applyGeoMigrations(db);
 

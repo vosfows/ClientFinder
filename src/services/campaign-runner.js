@@ -5,15 +5,27 @@ import { auditWebsite } from '../audit/site-auditor.js';
 import { scoreLead } from '../audit/scorer.js';
 import { resolveProvider, getProviderAdapter } from '../providers/index.js';
 
-function passesCampaignFilters(candidate, campaign) {
-  if (candidate.rating == null && candidate.review_count == null) {
-    // Unrated providers (OpenStreetMap) pass rating filters so Day-1 zero-card mode works
-    return true;
+function hasPositiveRating(candidate) {
+  return (
+    (candidate.rating != null && Number.isFinite(Number(candidate.rating)) && Number(candidate.rating) > 0) ||
+    (candidate.review_count != null && Number.isFinite(Number(candidate.review_count)) && Number(candidate.review_count) > 0)
+  );
+}
+
+function passesCampaignFilters(candidate, campaign, provider) {
+  if (provider === 'openstreetmap' && !campaign.rated_only) {
+    if (candidate.rating == null && candidate.review_count == null) {
+      // Unrated OpenStreetMap listings pass rating filters so Day-1 zero-card mode works
+      return true;
+    }
   }
-  if (campaign.min_rating > 0 && (candidate.rating == null || candidate.rating < campaign.min_rating)) {
+  if (campaign.rated_only && !hasPositiveRating(candidate)) {
     return false;
   }
-  if (campaign.min_reviews > 0 && (candidate.review_count == null || candidate.review_count < campaign.min_reviews)) {
+  if (campaign.min_rating > 0 && (candidate.rating == null || Number(candidate.rating) < campaign.min_rating)) {
+    return false;
+  }
+  if (campaign.min_reviews > 0 && (candidate.review_count == null || Number(candidate.review_count) < campaign.min_reviews)) {
     return false;
   }
   return true;
@@ -53,6 +65,36 @@ export async function runCampaign({
       hotCount: 0,
       apiCallsUsed: 0,
       errors: [],
+    };
+  }
+
+  if (campaign.rated_only && provider === 'openstreetmap') {
+    const errorMsg =
+      'Rated stores only requires Serper.dev or Google Places API — OpenStreetMap listings do not include ratings or reviews.';
+    campaignsRepo.recordRun({
+      campaign_id: campaign.id,
+      provider,
+      status: 'error',
+      added_count: 0,
+      enriched_count: 0,
+      skipped_count: 0,
+      hot_count: 0,
+      api_calls_used: 0,
+      error_message: errorMsg,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
+    });
+    return {
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+      provider,
+      status: 'error',
+      added: 0,
+      enriched: 0,
+      skipped: 0,
+      hotCount: 0,
+      apiCallsUsed: 0,
+      errors: [errorMsg],
     };
   }
 
@@ -131,7 +173,7 @@ export async function runCampaign({
 
     // Process every lead returned on an already-fetched page so paid results are never discarded
     for (const candidate of result.leads || []) {
-      if (!passesCampaignFilters(candidate, campaign)) {
+      if (!passesCampaignFilters(candidate, campaign, provider)) {
         skipped++;
         continue;
       }

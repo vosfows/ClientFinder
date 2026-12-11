@@ -8,6 +8,7 @@ import { openDatabase } from '../src/db/database.js';
 import { createSettingsRepo } from '../src/db/settings-repo.js';
 import { createLeadsRepo } from '../src/db/leads-repo.js';
 import { runCli } from '../src/cli.js';
+import { APP_VERSION } from '../src/config/version.js';
 
 test('v2 API supports AI site analysis, direct send-email, opt-out blocking, consultation booking + .ics, proposal brief, followups, and masked SMTP/IMAP settings', async () => {
   const sentEmails = [];
@@ -34,7 +35,8 @@ test('v2 API supports AI site analysis, direct send-email, opt-out blocking, con
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/api/health' })).json();
-    assert.equal(health.appVersion, '2.0.0');
+    assert.equal(APP_VERSION, '2.1.0');
+    assert.equal(health.appVersion, APP_VERSION);
 
     // Configure mail + booking settings and confirm smtp_pass/imap_pass stay masked
     const saved = (

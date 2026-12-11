@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db/database.js';
 import { createLeadsRepo } from '../src/db/leads-repo.js';
+import { createCampaignsRepo } from '../src/db/campaigns-repo.js';
+import { createSettingsRepo } from '../src/db/settings-repo.js';
+import { runCampaign } from '../src/services/campaign-runner.js';
+import { DatabaseSync } from 'node:sqlite';
 import { createAppServer } from '../src/server/server.js';
 import { buildMapsSearchUrl, isCoordinateOnlyMapsUrl } from '../src/utils/maps-link.js';
 import { discoverOpenStreetMap } from '../src/providers/openstreetmap.js';
@@ -463,5 +467,188 @@ test('API exposes maps/geo filters on /api/leads and geo columns in CSV export',
     assert.match(csv, /Rated No Site Barbers/);
   } finally {
     await app.close();
+  }
+});
+
+test('openDatabase migrates campaigns.rated_only idempotently and campaignsRepo persists rated_only', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phcf-rated-only-'));
+  const dbPath = path.join(dir, 'legacy.db');
+
+  // Seed a legacy campaigns table without the rated_only column
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE campaigns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      niche TEXT NOT NULL,
+      locations_json TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'auto',
+      min_rating REAL NOT NULL DEFAULT 0,
+      min_reviews INTEGER NOT NULL DEFAULT 0,
+      max_results_per_run INTEGER NOT NULL DEFAULT 20,
+      max_api_calls_per_run INTEGER NOT NULL DEFAULT 3,
+      schedule_enabled INTEGER NOT NULL DEFAULT 0,
+      location_index INTEGER NOT NULL DEFAULT 0,
+      page_offset INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      last_run_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  legacy
+    .prepare(
+      `INSERT INTO campaigns (name, niche, locations_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run('Legacy Campaign', 'salon', '["Makati"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+  legacy.close();
+
+  const db = openDatabase(dbPath);
+  const campaignsRepo = createCampaignsRepo(db);
+  const migrated = campaignsRepo.listCampaigns()[0];
+  assert.equal(migrated.rated_only, false);
+
+  const created = campaignsRepo.createCampaign({
+    name: 'Rated Salons',
+    niche: 'salon',
+    locations: ['Makati'],
+    provider: 'serper',
+    rated_only: true,
+  });
+  assert.equal(created.rated_only, true);
+
+  const updated = campaignsRepo.updateCampaign(created.id, { rated_only: false });
+  assert.equal(updated.rated_only, false);
+
+  const reenabled = campaignsRepo.updateCampaign(created.id, { rated_only: true });
+  assert.equal(reenabled.rated_only, true);
+
+  db.close();
+  // Second open must stay idempotent
+  const db2 = openDatabase(dbPath);
+  assert.equal(createCampaignsRepo(db2).getCampaign(created.id).rated_only, true);
+  db2.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('runCampaign filters out unrated Google Maps listings on rated_only, min_rating, or min_reviews and fails fast on OSM + rated_only (Review Focus #1)', async () => {
+  const serperPlaces = [
+    { title: 'Rated Glow Salon', address: '12 Ayala Ave, Makati', cid: '1001', rating: 4.6, ratingCount: 25, latitude: 14.554, longitude: 121.024 },
+    { title: 'Unrated Mystery Salon', address: '14 Ayala Ave, Makati', cid: '1002', latitude: 14.555, longitude: 121.025 },
+    { title: 'Zero Star Salon', address: '16 Ayala Ave, Makati', cid: '1003', rating: 0, ratingCount: 0, latitude: 14.556, longitude: 121.026 },
+  ];
+  const mockSerperFetch = async (url) => {
+    if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.554', lon: '121.024' }]), { status: 200 });
+    return new Response(JSON.stringify({ places: serperPlaces }), { status: 200 });
+  };
+  const mockAudit = async () => ({ websiteStatus: 'missing', extractedContacts: {} });
+
+  // 1) rated_only on Serper skips both null-rated and 0-rated places
+  {
+    const db = openDatabase(':memory:');
+    createSettingsRepo(db).updateSettings({ serper_api_key: 'test-key' });
+    const camp = createCampaignsRepo(db).createCampaign({
+      name: 'Serper Rated Only',
+      niche: 'salon',
+      locations: ['Makati'],
+      provider: 'serper',
+      rated_only: true,
+    });
+    const res = await runCampaign({ campaignId: camp.id, db, fetchImpl: mockSerperFetch, auditImpl: mockAudit });
+    assert.equal(res.added, 1);
+    assert.equal(res.skipped, 2);
+    db.close();
+  }
+
+  // 2) min_rating > 0 on Serper rejects null-rated and 0-rated places too
+  {
+    const db = openDatabase(':memory:');
+    createSettingsRepo(db).updateSettings({ serper_api_key: 'test-key' });
+    const camp = createCampaignsRepo(db).createCampaign({
+      name: 'Serper Min Rating',
+      niche: 'salon',
+      locations: ['Makati'],
+      provider: 'serper',
+      min_rating: 4.0,
+    });
+    const res = await runCampaign({ campaignId: camp.id, db, fetchImpl: mockSerperFetch, auditImpl: mockAudit });
+    assert.equal(res.added, 1);
+    assert.equal(res.skipped, 2);
+    db.close();
+  }
+
+  // 3) min_reviews > 0 on Serper rejects null-rated and 0-review places too
+  {
+    const db = openDatabase(':memory:');
+    createSettingsRepo(db).updateSettings({ serper_api_key: 'test-key' });
+    const camp = createCampaignsRepo(db).createCampaign({
+      name: 'Serper Min Reviews',
+      niche: 'salon',
+      locations: ['Makati'],
+      provider: 'serper',
+      min_reviews: 10,
+    });
+    const res = await runCampaign({ campaignId: camp.id, db, fetchImpl: mockSerperFetch, auditImpl: mockAudit });
+    assert.equal(res.added, 1);
+    assert.equal(res.skipped, 2);
+    db.close();
+  }
+
+  // 4) OSM + rated_only fails fast without advancing cursor or calling network
+  {
+    const db = openDatabase(':memory:');
+    const campaignsRepo = createCampaignsRepo(db);
+    const camp = campaignsRepo.createCampaign({
+      name: 'OSM Rated Guard',
+      niche: 'salon',
+      locations: ['Makati', 'BGC'],
+      provider: 'openstreetmap',
+      rated_only: true,
+    });
+    let fetchCalled = false;
+    const res = await runCampaign({
+      campaignId: camp.id,
+      db,
+      fetchImpl: async () => {
+        fetchCalled = true;
+        throw new Error('should not fetch');
+      },
+      auditImpl: mockAudit,
+    });
+    assert.equal(fetchCalled, false);
+    assert.equal(res.status, 'error');
+    assert.equal(res.added, 0);
+    assert.equal(res.apiCallsUsed, 0);
+    assert.match(res.errors[0] || '', /OpenStreetMap/i);
+    const after = campaignsRepo.getCampaign(camp.id);
+    assert.equal(after.location_index, 0);
+    assert.equal(after.status, 'active');
+    db.close();
+  }
+
+  // 5) OSM with rated_only=false still allows unrated leads even if min_rating > 0 (Day-1 mode)
+  {
+    const db = openDatabase(':memory:');
+    const camp = createCampaignsRepo(db).createCampaign({
+      name: 'OSM Day-1 Mode',
+      niche: 'salon',
+      locations: ['Makati'],
+      provider: 'openstreetmap',
+      min_rating: 4.0,
+      rated_only: false,
+    });
+    const mockOsmFetch = async (url) => {
+      if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          elements: [{ id: 55, lat: 14.554, lon: 121.024, tags: { name: 'OSM Hair Bar', 'addr:street': 'Ayala Ave' } }],
+        }),
+        { status: 200 }
+      );
+    };
+    const res = await runCampaign({ campaignId: camp.id, db, fetchImpl: mockOsmFetch, auditImpl: mockAudit });
+    assert.equal(res.added, 1);
+    db.close();
   }
 });
