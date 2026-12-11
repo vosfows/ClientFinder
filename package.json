@@ -8,6 +8,8 @@
   },
   "scripts": {
     "start": "node src/server/server.js",
+    "app": "node desktop/launcher.js",
+    "build-icon": "node scripts/build-icon.js",
     "cli": "node src/cli.js",
     "test": "node --test tests/*.test.js"
   }

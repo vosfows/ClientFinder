@@ -8,6 +8,19 @@ Local AI-assisted lead-discovery, website-auditing, outreach-drafting, 1-page mo
 
 ## Quick Start (Windows)
 
+### Option A — Launch as a Windows Desktop App (No Terminal)
+Double-click **PH Client Finder** on your Desktop or search **PH Client Finder** in the Windows Start Menu. It launches silently in its own dedicated app window and automatically shuts down the local server when you close the window.
+
+To install or reinstall the Desktop & Start Menu shortcuts anytime:
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\Users\Kevin\.gemini\antigravity\scratch\ph-client-finder\scripts\install-desktop-app.ps1
+```
+To remove the shortcuts (your leads database is never deleted):
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\Users\Kevin\.gemini\antigravity\scratch\ph-client-finder\scripts\uninstall-desktop-app.ps1
+```
+
+### Option B — Launch via Terminal
 ```powershell
 cd C:\Users\Kevin\.gemini\antigravity\scratch\ph-client-finder
 node src/server/server.js

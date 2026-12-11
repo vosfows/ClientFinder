@@ -18,10 +18,11 @@ export function createAppServer({
   publicDir = path.join(PROJECT_ROOT, 'public'),
   fetchImpl = globalThis.fetch,
   auditImpl = auditWebsite,
+  onShutdown = null,
 } = {}) {
   const db = openDatabase(dbPath);
   const router = createRouter();
-  registerApiRoutes(router, { db, fetchImpl, auditImpl });
+  registerApiRoutes(router, { db, fetchImpl, auditImpl, onShutdown });
 
   async function requestListener(req, res) {
     try {
@@ -118,8 +119,25 @@ export function createAppServer({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const app = createAppServer();
-  app.start().then(({ host, port }) => {
-    console.log(`PH Client Finder running at http://${host}:${port}`);
+  let appRef = null;
+  appRef = createAppServer({
+    onShutdown: () => {
+      setTimeout(() => {
+        appRef.close().then(() => process.exit(0));
+      }, 60);
+    },
   });
+  appRef
+    .start()
+    .then(({ host, port }) => {
+      console.log(`PH Client Finder running at http://${host}:${port}`);
+    })
+    .catch((err) => {
+      if (err.code === 'EADDRINUSE') {
+        console.error(`Port ${process.env.PORT || 3456} is already in use. PH Client Finder may already be running.`);
+      } else {
+        console.error(`Failed to start PH Client Finder: ${err.message}`);
+      }
+      process.exitCode = 1;
+    });
 }

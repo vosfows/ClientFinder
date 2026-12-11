@@ -24,7 +24,13 @@ function sanitizeSettingsForClient(settings) {
   return safe;
 }
 
-export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite }) {
+function isLocalHostHeader(hostHeader) {
+  if (!hostHeader) return true;
+  const host = String(hostHeader).trim().toLowerCase();
+  return /^127\.0\.0\.1(:\d+)?$/.test(host) || /^localhost(:\d+)?$/.test(host) || /^\[::1\](:\d+)?$/.test(host);
+}
+
+export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite, onShutdown = null }) {
   const settingsRepo = createSettingsRepo(db);
   const campaignsRepo = createCampaignsRepo(db);
   const leadsRepo = createLeadsRepo(db);
@@ -51,6 +57,16 @@ export function registerApiRoutes(router, { db, fetchImpl = globalThis.fetch, au
 
   router.get('/api/health', ({ res }) => {
     sendJson(res, 200, { ok: true, app: 'ph-client-finder', stages: VALID_STAGES });
+  });
+
+  router.post('/api/shutdown', ({ req, res }) => {
+    if (!isLocalHostHeader(req.headers?.host)) {
+      return sendJson(res, 403, { error: 'Forbidden host' });
+    }
+    sendJson(res, 200, { ok: true, shuttingDown: Boolean(onShutdown) });
+    if (typeof onShutdown === 'function') {
+      onShutdown();
+    }
   });
 
   router.get('/api/niches', ({ res }) => {
