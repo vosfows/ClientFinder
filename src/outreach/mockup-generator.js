@@ -47,6 +47,7 @@ export async function generatePreviewMockup({
   lead,
   sender = {},
   showBanner = true,
+  bookingUrl = '',
   settings = {},
   fetchImpl = globalThis.fetch,
 }) {
@@ -81,6 +82,8 @@ export async function generatePreviewMockup({
   const cityText = escapeHtml(lead.city || 'Philippines');
   const addressText = escapeHtml(lead.address || `${lead.city || 'Philippines'}`);
   const phoneText = escapeHtml(lead.phone_display || lead.phone_raw || '0917 000 0000');
+  const rawBook = String(bookingUrl || settings.booking_url || '').trim();
+  const safeBookHref = /^https?:\/\//i.test(rawBook) ? escapeHtml(rawBook) : '#book';
   const ratingBadge =
     lead.rating && lead.review_count
       ? `<span class="pill">&#9733; ${escapeHtml(Number(lead.rating).toFixed(1))} Rated (${escapeHtml(lead.review_count)}+ Google Reviews)</span>`
@@ -341,7 +344,7 @@ export async function generatePreviewMockup({
   <header class="nav">
     <div class="wrap nav-inner">
       <div class="brand"><span class="brand-dot"></span><span>${bizName}</span></div>
-      <a class="nav-cta" href="#book">${escapeHtml(preset.ctaLabel)}</a>
+      <a class="nav-cta" href="${safeBookHref}">${escapeHtml(preset.ctaLabel)}</a>
     </div>
   </header>
 
@@ -352,7 +355,7 @@ export async function generatePreviewMockup({
         <h1>${escapeHtml(copy.heroHeadline)}</h1>
         <p class="sub">${escapeHtml(copy.heroSubheadline)}</p>
         <div class="btn-row">
-          <a class="btn-primary" href="#book">${escapeHtml(preset.ctaLabel)}</a>
+          <a class="btn-primary" href="${safeBookHref}">${escapeHtml(preset.ctaLabel)}</a>
           <a class="btn-ghost" href="#services">View Services &amp; Rates</a>
         </div>
       </div>
@@ -391,7 +394,7 @@ export async function generatePreviewMockup({
           <h2>${escapeHtml(copy.ctaTitle)}</h2>
           <p>${escapeHtml(copy.ctaSubtext)}</p>
         </div>
-        <a class="cta-white" href="#book">${escapeHtml(preset.ctaLabel)} &rarr;</a>
+        <a class="cta-white" href="${safeBookHref}">${escapeHtml(preset.ctaLabel)} &rarr;</a>
       </div>
     </div>
   </section>
