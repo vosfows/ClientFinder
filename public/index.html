@@ -1,37 +1,77 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PH Client Finder — Local Web Dev Lead Engine</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <meta name="theme-color" content="#0f766e" />
+  <meta name="theme-color" content="#f6f7f9" id="metaThemeColor" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('phcf-theme');
+        var theme = saved === 'dark' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = theme;
+        var meta = document.getElementById('metaThemeColor');
+        if (meta) meta.setAttribute('content', theme === 'dark' ? '#090a0f' : '#f6f7f9');
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark">PH</div>
-        <div>
-          <div class="brand-title">PH Client Finder</div>
-          <div class="brand-sub">Local SMB Lead Engine</div>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark">PH</div>
+          <div>
+            <div class="brand-title">PH Client Finder</div>
+            <div class="brand-sub">PH SMB Web Dev Engine</div>
+          </div>
+        </div>
+
+        <nav class="nav-pills" id="mainNav" aria-label="Main navigation">
+          <button class="nav-item active" data-view="queue">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <span>Queue</span>
+            <span class="nav-badge" id="navBadgeQueue" style="display:none;">0</span>
+          </button>
+          <button class="nav-item" data-view="leads">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Leads</span>
+            <span class="nav-badge" id="navBadgeLeads">0</span>
+          </button>
+          <button class="nav-item" data-view="campaigns">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+            <span>Campaigns</span>
+          </button>
+          <button class="nav-item" data-view="import">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Add / Import</span>
+          </button>
+          <button class="nav-item" data-view="settings">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
+
+        <div class="topbar-right">
+          <button type="button" class="status-pill-btn" id="topbarQuotaPill" title="View API quotas and daily email cap">
+            <span>Quotas</span>
+          </button>
+          <button type="button" class="status-pill-btn" id="btnQuickSearch" title="Quick search leads (Ctrl+K)">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span class="kbd-pill">Ctrl K</span>
+          </button>
+          <button type="button" class="status-pill-btn" id="btnThemeToggle" aria-label="Toggle light and dark theme" title="Switch Light / Dark theme">
+            <span id="themeToggleIcon"></span>
+            <span id="themeToggleLabel">Dark</span>
+          </button>
         </div>
       </div>
-
-      <nav class="nav" id="mainNav">
-        <button class="nav-item active" data-view="queue">Today's Queue</button>
-        <button class="nav-item" data-view="leads">All Leads</button>
-        <button class="nav-item" data-view="campaigns">Campaigns</button>
-        <button class="nav-item" data-view="import">Add / Import</button>
-        <button class="nav-item" data-view="settings">Settings &amp; Quotas</button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="quota-mini" id="sidebarQuota"></div>
-      </div>
-    </aside>
+    </header>
 
     <main class="main">
       <!-- View 1: Today's Queue -->
@@ -39,7 +79,7 @@
         <div class="view-header">
           <div>
             <h1>Today's Action Queue</h1>
-            <p class="muted">Focus on due follow-ups first, then send personalized pitches to fresh Hot leads.</p>
+            <p class="muted small">Clear due follow-ups first, then pitch rated Hot leads with no website yet.</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-secondary" id="btnRunFollowups">Run Reply Check &amp; Follow-Ups</button>
@@ -53,7 +93,7 @@
         <div class="panel" id="consultationsPanel" style="display:none;">
           <div class="panel-header">
             <h2>Upcoming Consultations</h2>
-            <span class="muted small">Booked discovery calls ready for closing</span>
+            <span class="muted xs">Booked discovery calls ready for closing</span>
           </div>
           <div id="upcomingConsultationsList" class="card-list"></div>
         </div>
@@ -61,7 +101,7 @@
         <div class="panel">
           <div class="panel-header">
             <h2>Follow-Ups Due Today</h2>
-            <span class="muted small">Day-3 &amp; Day-7 bumps where most deals close</span>
+            <span class="muted xs">Day-3 &amp; Day-7 bumps where most deals close</span>
           </div>
           <div id="followupsDueList" class="card-list"></div>
         </div>
@@ -69,7 +109,7 @@
         <div class="panel">
           <div class="panel-header">
             <h2>Fresh Hot Leads</h2>
-            <span class="muted small">Sorted by buying-signal score</span>
+            <span class="muted xs">Sorted by buying-signal score</span>
           </div>
           <div id="freshHotList" class="card-list"></div>
         </div>
@@ -80,73 +120,123 @@
         <div class="view-header">
           <div>
             <h1>All Leads</h1>
-            <p class="muted">Filter, inspect audits, generate outreach or preview mockups, and track CRM stages.</p>
+            <p class="muted small">Filter by Google Maps ratings, pin accuracy, and website status — click any row to inspect.</p>
           </div>
           <div class="header-actions">
             <a class="btn btn-secondary" id="btnExportCsv" href="/api/leads/export.csv">Export CSV</a>
           </div>
         </div>
 
-        <div class="filter-bar">
-          <input type="search" id="filterSearch" placeholder="Search business, city, or website..." />
-          <select id="filterStage">
-            <option value="all">All Stages</option>
-            <option value="New">New</option>
-            <option value="Contacted">Contacted</option>
-            <option value="Replied">Replied</option>
-            <option value="Call Booked">Call Booked</option>
-            <option value="Won">Won</option>
-            <option value="Lost">Lost</option>
-            <option value="Skip">Skip</option>
-          </select>
-          <select id="filterTier">
-            <option value="all">All Tiers</option>
-            <option value="Hot">Hot</option>
-            <option value="Warm">Warm</option>
-            <option value="Skip">Skip</option>
-          </select>
-          <select id="filterNiche">
-            <option value="all">All Niches</option>
-          </select>
-          <select id="filterMaps">
-            <option value="all">All Maps Data</option>
-            <option value="rated">Rated on Maps</option>
-            <option value="rated_no_site">Rated · No Website</option>
-            <option value="no_site">No Website</option>
-          </select>
-          <select id="filterGeo">
-            <option value="all">Any Map Accuracy</option>
-            <option value="ok">Exact Pin + Address</option>
-            <option value="rough">Rough Map Data</option>
-            <option value="bad">Bad Map Data</option>
-          </select>
-          <select id="filterStatus">
-            <option value="all">Any Store Status</option>
-            <option value="open">Operating</option>
-            <option value="closed">Closed (Any)</option>
-            <option value="temporarily_closed">Temporarily Closed</option>
-            <option value="permanently_closed">Permanently Closed</option>
-          </select>
-          <label class="checkbox-pill">
-            <input type="checkbox" id="filterManualCheck" />
-            <span>Needs Manual Check</span>
-          </label>
+        <div class="leads-toolbar">
+          <div class="leads-toolbar-top">
+            <div class="search-wrap">
+              <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" id="filterSearch" placeholder="Search business, city, address, or website... (Ctrl+K)" />
+            </div>
+            <button type="button" class="btn btn-secondary" id="btnToggleMoreFilters">
+              <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              <span>More Filters</span>
+              <span class="nav-badge" id="activeFilterCount" style="display:none;">0</span>
+            </button>
+            <button type="button" class="btn btn-secondary" id="btnClearFilters" style="display:none;">Clear</button>
+          </div>
+
+          <div class="chip-group" id="quickFilterChips" aria-label="Quick filters">
+            <button type="button" class="chip active" data-preset="all">All Leads</button>
+            <button type="button" class="chip" data-preset="rated_no_site">★ Rated · No Site</button>
+            <button type="button" class="chip" data-preset="rated">★ Rated Only</button>
+            <button type="button" class="chip" data-preset="not_closed">Not Closed</button>
+            <button type="button" class="chip" data-preset="exact_pin">Exact Pin</button>
+            <button type="button" class="chip" data-preset="hot">Hot Tier</button>
+            <button type="button" class="chip" data-preset="manual_check">Needs Manual Check</button>
+          </div>
+
+          <div class="advanced-filters" id="advancedFilters">
+            <label class="filter-field">
+              <span>Stage</span>
+              <select id="filterStage">
+                <option value="all">All Stages</option>
+                <option value="engaged">Replied / Booked / Won</option>
+                <option value="New">New</option>
+                <option value="Contacted">Contacted</option>
+                <option value="Replied">Replied</option>
+                <option value="Call Booked">Call Booked</option>
+                <option value="Won">Won</option>
+                <option value="Lost">Lost</option>
+                <option value="Skip">Skip</option>
+              </select>
+            </label>
+            <label class="filter-field">
+              <span>Lead Tier</span>
+              <select id="filterTier">
+                <option value="all">All Tiers</option>
+                <option value="Hot">Hot</option>
+                <option value="Warm">Warm</option>
+                <option value="Skip">Skip</option>
+              </select>
+            </label>
+            <label class="filter-field">
+              <span>Niche</span>
+              <select id="filterNiche">
+                <option value="all">All Niches</option>
+              </select>
+            </label>
+            <label class="filter-field">
+              <span>Maps Ratings</span>
+              <select id="filterMaps">
+                <option value="all">All Maps Data</option>
+                <option value="rated">Rated on Maps</option>
+                <option value="rated_no_site">Rated · No Website</option>
+                <option value="no_site">No Website</option>
+              </select>
+            </label>
+            <label class="filter-field">
+              <span>Map Accuracy</span>
+              <select id="filterGeo">
+                <option value="all">Any Map Accuracy</option>
+                <option value="ok">Exact Pin + Address</option>
+                <option value="rough">Rough Map Data</option>
+                <option value="bad">Bad Map Data</option>
+              </select>
+            </label>
+            <label class="filter-field">
+              <span>Store Status</span>
+              <select id="filterStatus">
+                <option value="all">Any Store Status</option>
+                <option value="not_closed">Not Closed (Open + Unknown)</option>
+                <option value="open">Operating Only</option>
+                <option value="closed">Closed (Any)</option>
+                <option value="temporarily_closed">Temporarily Closed</option>
+                <option value="permanently_closed">Permanently Closed</option>
+              </select>
+            </label>
+            <label class="checkbox-pill">
+              <input type="checkbox" id="filterManualCheck" />
+              <span>Needs Manual Check</span>
+            </label>
+          </div>
         </div>
 
-        <div class="panel table-wrap">
-          <table class="leads-table">
-            <thead>
-              <tr>
-                <th>Business</th>
-                <th>Score</th>
-                <th>Website Audit</th>
-                <th>Contacts</th>
-                <th>Stage</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="leadsTableBody"></tbody>
-          </table>
+        <div class="leads-meta-bar">
+          <div id="leadsResultCount" class="small muted">Loading leads...</div>
+        </div>
+
+        <div class="panel table-panel">
+          <div class="table-wrap">
+            <table class="leads-table">
+              <thead>
+                <tr>
+                  <th>Score</th>
+                  <th>Business &amp; Maps</th>
+                  <th>Website Audit</th>
+                  <th>Contacts</th>
+                  <th>Stage</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="leadsTableBody"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -155,7 +245,7 @@
         <div class="view-header">
           <div>
             <h1>Discovery Campaigns</h1>
-            <p class="muted">Rotate through PH cities &amp; niches with automatic dedupe and monthly API caps.</p>
+            <p class="muted small">Rotate through PH cities &amp; niches with automatic dedupe, Maps rating filters, and monthly API caps.</p>
           </div>
         </div>
 
@@ -206,6 +296,13 @@
                 </label>
               </div>
               <label class="checkbox-inline">
+                <input type="checkbox" name="rated_only" />
+                <span>
+                  Only stores with Google Maps ratings/reviews
+                  <div class="xs muted">Applies to Serper.dev and Google Places (OpenStreetMap has no ratings).</div>
+                </span>
+              </label>
+              <label class="checkbox-inline">
                 <input type="checkbox" name="schedule_enabled" checked />
                 <span>Include in scheduled weekday CLI runs (<code>run-all-scheduled</code>)</span>
               </label>
@@ -222,8 +319,10 @@
           </div>
         </div>
 
-        <div class="panel">
-          <h2>Recent Campaign Runs</h2>
+        <div class="panel table-panel">
+          <div style="padding:16px 20px 12px;border-bottom:1px solid var(--border);">
+            <h2 style="margin:0;">Recent Campaign Runs</h2>
+          </div>
           <div class="table-wrap">
             <table class="leads-table">
               <thead>
@@ -250,7 +349,7 @@
         <div class="view-header">
           <div>
             <h1>Add Lead or Import CSV</h1>
-            <p class="muted">Spotted a PH business on Facebook or Google Maps? Add it here to audit, pitch, and track.</p>
+            <p class="muted small">Spotted a PH business on Facebook or Google Maps? Add it here to audit, pitch, and track.</p>
           </div>
         </div>
 
@@ -340,194 +439,230 @@
 
       <!-- View 5: Settings & Quotas -->
       <section class="view" id="view-settings">
-        <div class="view-header">
-          <div>
-            <h1>Settings &amp; API Quotas</h1>
-            <p class="muted">Pre-filled with your PH contact details. API keys are optional — OpenStreetMap &amp; local templates work on Day 1.</p>
-          </div>
-        </div>
-
-        <form id="settingsForm" class="two-col">
-          <div class="panel stack-form">
-            <h2>Sender Profile</h2>
-            <label>
-              <span>Your Display Name</span>
-              <input name="sender_name" />
-            </label>
-            <label>
-              <span>Brand / Studio Name (optional)</span>
-              <input name="sender_brand" placeholder="e.g., MK Web Studio" />
-            </label>
-            <label>
-              <span>Email</span>
-              <input name="sender_email" type="email" />
-            </label>
-            <label>
-              <span>Phone &amp; WhatsApp</span>
-              <input name="sender_phone" />
-            </label>
-            <label>
-              <span>Facebook Profile / Page</span>
-              <input name="sender_facebook" />
-            </label>
-            <label>
-              <span>Portfolio URL (optional)</span>
-              <input name="sender_portfolio" placeholder="https://..." />
-            </label>
-            <label>
-              <span>Consultation Booking Link (Cal.com / Calendly / Google Calendar)</span>
-              <input name="booking_url" placeholder="https://cal.com/markkevin/15min" />
-              <small class="muted">Automatically woven into outreach emails, follow-ups, and 1-page mockups.</small>
-            </label>
-            <label>
-              <span>Default Pitch Language</span>
-              <select name="default_language">
-                <option value="english">Natural PH Business English</option>
-                <option value="taglish">Polite Taglish</option>
-              </select>
-            </label>
-
-            <hr class="sep" />
-            <h3>PH Web Package Rates (Step 7 Proposals)</h3>
-            <label>
-              <span>Starter Website Package (5–7 days)</span>
-              <input name="package_starter_price" placeholder="₱12,000 – ₱18,000" />
-            </label>
-            <label>
-              <span>Growth Booking / Ordering Package (10–14 days)</span>
-              <input name="package_growth_price" placeholder="₱22,000 – ₱35,000" />
-            </label>
-            <label>
-              <span>E-Commerce / Custom CRM Package (2–4 weeks)</span>
-              <input name="package_custom_price" placeholder="₱40,000 – ₱65,000" />
-            </label>
-
-            <button type="submit" class="btn btn-primary">Save Settings</button>
-          </div>
-
-          <div class="panel stack-form">
-            <h2>Email Automation (Gmail SMTP + IMAP)</h2>
-            <p class="muted small">Connect Gmail using a free 16-character <strong>Google App Password</strong> (myaccount.google.com/apppasswords) to send paced emails and auto-stop follow-ups when prospects reply or opt out.</p>
-            <label>
-              <span>Gmail / SMTP Email (Replies &amp; follow-up tracking use this inbox)</span>
-              <input name="smtp_user" type="email" placeholder="work.markkevincacho@gmail.com" />
-            </label>
-            <label>
-              <span class="label-row">Gmail App Password (SMTP / IMAP) <em id="badgeSmtpPass" class="key-badge"></em></span>
-              <input name="smtp_pass" type="password" placeholder="16-char Google App Password" autocomplete="off" />
-              <small class="muted">Leave blank to keep saved password. <label class="inline-clear"><input type="checkbox" name="clear_smtp_pass" /> Clear</label></small>
-            </label>
-            <div class="form-row">
-              <label>
-                <span>Daily Email Safety Cap</span>
-                <input name="daily_email_cap" type="number" min="1" max="100" />
-              </label>
-              <label>
-                <span>Send Pacing Delay (sec)</span>
-                <input name="email_send_delay_sec" type="number" min="0" max="300" />
-              </label>
-              <label>
-                <span>Auto Check Interval (min, 0=manual)</span>
-                <input name="auto_followup_interval_min" type="number" min="0" max="1440" />
-              </label>
+        <div class="settings-shell">
+          <div class="view-header">
+            <div>
+              <h1>Settings &amp; Quotas</h1>
+              <p class="muted small">Pre-filled with your PH contact details. API keys are optional — OpenStreetMap &amp; local templates work on Day 1.</p>
             </div>
-            <label class="checkbox-inline">
-              <input type="checkbox" name="auto_send_initial" id="chkAutoSendInitial" />
-              <span>Auto-send initial outreach to new Hot leads with verified MX email (optional; off = approve first email manually)</span>
-            </label>
-            <details>
-              <summary class="small" style="cursor:pointer;font-weight:600;color:var(--primary);">Advanced SMTP / IMAP Server Hosts</summary>
-              <div class="stack-form" style="margin-top:8px;">
-                <div class="form-row">
-                  <label><span>SMTP Host</span><input name="smtp_host" /></label>
-                  <label><span>SMTP Port (TLS)</span><input name="smtp_port" type="number" /></label>
-                </div>
-                <div class="form-row">
-                  <label><span>IMAP Host (blank disables auto follow-ups)</span><input name="imap_host" /></label>
-                  <label><span>IMAP Port (TLS)</span><input name="imap_port" type="number" /></label>
-                </div>
-                <div class="form-row">
-                  <label><span>Separate IMAP User (optional)</span><input name="imap_user" placeholder="Defaults to SMTP Email" /></label>
-                  <label>
-                    <span class="label-row">Separate IMAP Pass <em id="badgeImapPass" class="key-badge"></em></span>
-                    <input name="imap_pass" type="password" placeholder="Defaults to SMTP Password" autocomplete="off" />
-                    <small class="muted"><label class="inline-clear"><input type="checkbox" name="clear_imap_pass" /> Clear</label></small>
-                  </label>
-                </div>
+          </div>
+
+          <div class="settings-tabs" id="settingsTabs" role="tablist">
+            <button type="button" class="settings-tab active" data-settings-tab="profile">Profile &amp; ₱ Rates</button>
+            <button type="button" class="settings-tab" data-settings-tab="mail">Gmail Automation</button>
+            <button type="button" class="settings-tab" data-settings-tab="keys">Discovery &amp; AI Keys</button>
+          </div>
+
+          <form id="settingsForm">
+            <!-- Tab 1: Sender Profile & Pricing -->
+            <div class="panel stack-form settings-pane active" data-settings-pane="profile">
+              <h2>Sender Profile</h2>
+              <div class="form-row">
+                <label>
+                  <span>Your Display Name</span>
+                  <input name="sender_name" />
+                </label>
+                <label>
+                  <span>Brand / Studio Name (optional)</span>
+                  <input name="sender_brand" placeholder="e.g., MK Web Studio" />
+                </label>
               </div>
-            </details>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button type="button" class="btn btn-secondary" id="btnTestMail">Test SMTP + IMAP Connection</button>
-              <span id="testMailResult" class="small muted"></span>
+              <div class="form-row">
+                <label>
+                  <span>Email</span>
+                  <input name="sender_email" type="email" />
+                </label>
+                <label>
+                  <span>Phone &amp; WhatsApp</span>
+                  <input name="sender_phone" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Facebook Profile / Page</span>
+                  <input name="sender_facebook" />
+                </label>
+                <label>
+                  <span>Portfolio URL (optional)</span>
+                  <input name="sender_portfolio" placeholder="https://..." />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Consultation Booking Link (Cal.com / Calendly / Google Calendar)</span>
+                  <input name="booking_url" placeholder="https://cal.com/markkevin/15min" />
+                  <small class="muted xs">Automatically woven into outreach emails, follow-ups, and 1-page mockups.</small>
+                </label>
+                <label>
+                  <span>Default Pitch Language</span>
+                  <select name="default_language">
+                    <option value="english">Natural PH Business English</option>
+                    <option value="taglish">Polite Taglish</option>
+                  </select>
+                </label>
+              </div>
+
+              <hr class="sep" />
+              <h2>PH Web Package Rates (Step 7 Proposals)</h2>
+              <div class="form-row">
+                <label>
+                  <span>Starter Website (5–7 days)</span>
+                  <input name="package_starter_price" placeholder="₱12,000 – ₱18,000" />
+                </label>
+                <label>
+                  <span>Growth Booking / Ordering (10–14 days)</span>
+                  <input name="package_growth_price" placeholder="₱22,000 – ₱35,000" />
+                </label>
+                <label>
+                  <span>E-Commerce / Custom CRM (2–4 wks)</span>
+                  <input name="package_custom_price" placeholder="₱40,000 – ₱65,000" />
+                </label>
+              </div>
             </div>
 
-            <hr class="sep" />
-            <h2>Discovery &amp; AI Keys + Quotas</h2>
-            <div id="quotaBars" class="quota-bars"></div>
-
-            <label>
-              <span class="label-row">Serper.dev API Key <em id="badgeSerper" class="key-badge"></em></span>
-              <input name="serper_api_key" type="password" placeholder="2,500 free Google Maps searches (no card required)" autocomplete="off" />
-              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_serper_api_key" /> Clear saved key</label></small>
-            </label>
-
-            <label>
-              <span class="label-row">Google Places API Key <em id="badgePlaces" class="key-badge"></em></span>
-              <input name="google_places_api_key" type="password" placeholder="Optional (~1,000 free Enterprise calls/mo, card required)" autocomplete="off" />
-              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_google_places_api_key" /> Clear saved key</label></small>
-            </label>
-
-            <div class="form-row">
-              <label>
-                <span>Serper Monthly Hard Cap</span>
-                <input name="quota_serper" type="number" min="0" />
+            <!-- Tab 2: Gmail Automation -->
+            <div class="panel stack-form settings-pane" data-settings-pane="mail">
+              <h2>Email Automation (Gmail SMTP + IMAP)</h2>
+              <p class="muted small">Connect Gmail using a free 16-character <strong>Google App Password</strong> (myaccount.google.com/apppasswords) to send paced emails and auto-stop follow-ups when prospects reply or opt out.</p>
+              <div class="form-row">
+                <label>
+                  <span>Gmail / SMTP Email (Replies &amp; follow-up tracking use this inbox)</span>
+                  <input name="smtp_user" type="email" placeholder="work.markkevincacho@gmail.com" />
+                </label>
+                <label>
+                  <span class="label-row">Gmail App Password (SMTP / IMAP) <em id="badgeSmtpPass" class="key-badge"></em></span>
+                  <input name="smtp_pass" type="password" placeholder="16-char Google App Password" autocomplete="off" />
+                  <small class="muted xs">Leave blank to keep saved password. <label class="inline-clear"><input type="checkbox" name="clear_smtp_pass" /> Clear</label></small>
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Daily Email Safety Cap</span>
+                  <input name="daily_email_cap" type="number" min="1" max="100" />
+                </label>
+                <label>
+                  <span>Send Pacing Delay (sec)</span>
+                  <input name="email_send_delay_sec" type="number" min="0" max="300" />
+                </label>
+                <label>
+                  <span>Auto Check Interval (min, 0=manual)</span>
+                  <input name="auto_followup_interval_min" type="number" min="0" max="1440" />
+                </label>
+              </div>
+              <label class="checkbox-inline">
+                <input type="checkbox" name="auto_send_initial" id="chkAutoSendInitial" />
+                <span>Auto-send initial outreach to new Hot leads with verified MX email (optional; off = approve first email manually)</span>
               </label>
-              <label>
-                <span>Google Places Monthly Cap</span>
-                <input name="quota_google_places" type="number" min="0" />
-              </label>
+              <details>
+                <summary class="small" style="cursor:pointer;font-weight:600;color:var(--accent);">Advanced SMTP / IMAP Server Hosts</summary>
+                <div class="stack-form" style="margin-top:10px;">
+                  <div class="form-row">
+                    <label><span>SMTP Host</span><input name="smtp_host" /></label>
+                    <label><span>SMTP Port (TLS)</span><input name="smtp_port" type="number" /></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>IMAP Host (blank disables auto follow-ups)</span><input name="imap_host" /></label>
+                    <label><span>IMAP Port (TLS)</span><input name="imap_port" type="number" /></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>Separate IMAP User (optional)</span><input name="imap_user" placeholder="Defaults to SMTP Email" /></label>
+                    <label>
+                      <span class="label-row">Separate IMAP Pass <em id="badgeImapPass" class="key-badge"></em></span>
+                      <input name="imap_pass" type="password" placeholder="Defaults to SMTP Password" autocomplete="off" />
+                      <small class="muted xs"><label class="inline-clear"><input type="checkbox" name="clear_imap_pass" /> Clear</label></small>
+                    </label>
+                  </div>
+                </div>
+              </details>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+                <button type="button" class="btn btn-secondary" id="btnTestMail">Test SMTP + IMAP Connection</button>
+                <span id="testMailResult" class="small muted"></span>
+              </div>
             </div>
 
-            <label>
-              <span class="label-row">Gemini API Key (Google AI Studio) <em id="badgeGemini" class="key-badge"></em></span>
-              <input name="gemini_api_key" type="password" placeholder="Free tier, no card — powers custom pitches &amp; mockups" autocomplete="off" />
-              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_gemini_api_key" /> Clear saved key</label></small>
-            </label>
+            <!-- Tab 3: Discovery & AI Keys + Quotas -->
+            <div class="panel stack-form settings-pane" data-settings-pane="keys">
+              <h2>Monthly API Quotas</h2>
+              <div id="quotaBars" class="quota-bars"></div>
 
-            <label>
-              <span>Gemini Model ID</span>
-              <input name="gemini_model" placeholder="gemini-2.5-flash" />
-            </label>
+              <hr class="sep" />
+              <h2>Discovery Keys (Google Maps Ratings &amp; Reviews)</h2>
+              <div class="form-row">
+                <label>
+                  <span class="label-row">Serper.dev API Key <em id="badgeSerper" class="key-badge"></em></span>
+                  <input name="serper_api_key" type="password" placeholder="2,500 free Google Maps searches (no card required)" autocomplete="off" />
+                  <small class="muted xs">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_serper_api_key" /> Clear</label></small>
+                </label>
+                <label>
+                  <span class="label-row">Google Places API Key <em id="badgePlaces" class="key-badge"></em></span>
+                  <input name="google_places_api_key" type="password" placeholder="Optional (~1,000 free Enterprise calls/mo)" autocomplete="off" />
+                  <small class="muted xs">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_google_places_api_key" /> Clear</label></small>
+                </label>
+              </div>
 
-            <label>
-              <span class="label-row">OpenAI-Compatible API Key (optional) <em id="badgeOpenai" class="key-badge"></em></span>
-              <input name="openai_api_key" type="password" placeholder="Optional fallback if not using Gemini" autocomplete="off" />
-              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_openai_api_key" /> Clear saved key</label></small>
-            </label>
+              <div class="form-row">
+                <label>
+                  <span>Serper Monthly Hard Cap</span>
+                  <input name="quota_serper" type="number" min="0" />
+                </label>
+                <label>
+                  <span>Google Places Monthly Cap</span>
+                  <input name="quota_google_places" type="number" min="0" />
+                </label>
+              </div>
 
-            <div class="form-row">
+              <hr class="sep" />
+              <h2>AI Critique, Outreach &amp; Proposal Keys</h2>
+              <div class="form-row">
+                <label>
+                  <span class="label-row">Gemini API Key (Google AI Studio) <em id="badgeGemini" class="key-badge"></em></span>
+                  <input name="gemini_api_key" type="password" placeholder="Free tier, no card — powers custom pitches &amp; mockups" autocomplete="off" />
+                  <small class="muted xs">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_gemini_api_key" /> Clear</label></small>
+                </label>
+                <label>
+                  <span>Gemini Model ID</span>
+                  <input name="gemini_model" placeholder="gemini-2.5-flash" />
+                </label>
+              </div>
+
               <label>
-                <span>OpenAI-Compatible Base URL</span>
-                <input name="openai_base_url" />
+                <span class="label-row">OpenAI-Compatible API Key (optional) <em id="badgeOpenai" class="key-badge"></em></span>
+                <input name="openai_api_key" type="password" placeholder="Optional fallback if not using Gemini" autocomplete="off" />
+                <small class="muted xs">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_openai_api_key" /> Clear</label></small>
               </label>
-              <label>
-                <span>OpenAI-Compatible Model</span>
-                <input name="openai_model" />
-              </label>
+
+              <div class="form-row">
+                <label>
+                  <span>OpenAI-Compatible Base URL</span>
+                  <input name="openai_base_url" />
+                </label>
+                <label>
+                  <span>OpenAI-Compatible Model</span>
+                  <input name="openai_model" />
+                </label>
+              </div>
             </div>
-          </div>
-        </form>
+
+            <div class="settings-sticky-bar">
+              <span class="small muted">Changes across all tabs save together locally to your SQLite database.</span>
+              <button type="submit" class="btn btn-primary" id="btnSaveSettings">Save Settings</button>
+            </div>
+          </form>
+        </div>
       </section>
     </main>
   </div>
 
-  <!-- Lead Detail Slide-over Drawer -->
+  <!-- Lead Detail Floating Slide-over Drawer -->
   <div class="drawer-backdrop" id="leadDrawerBackdrop">
-    <aside class="drawer" id="leadDrawer">
+    <aside class="drawer" id="leadDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
       <div class="drawer-header">
-        <div>
-          <h2 id="drawerTitle">Lead</h2>
-          <div id="drawerSub" class="muted small"></div>
+        <div class="drawer-header-left">
+          <div id="drawerScoreRing"></div>
+          <div>
+            <h2 id="drawerTitle">Lead</h2>
+            <div id="drawerSub" class="muted xs"></div>
+          </div>
         </div>
         <button class="icon-btn" id="btnCloseDrawer" aria-label="Close">&times;</button>
       </div>
@@ -537,11 +672,11 @@
 
   <!-- Preview Mockup Modal -->
   <div class="modal-backdrop" id="mockupModalBackdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mockupModalTitle">
       <div class="modal-header">
         <div>
           <h2 id="mockupModalTitle">1-Page Website Concept Preview</h2>
-          <div class="muted small">Ready for Messenger, WhatsApp, or Email — export as a crisp 2x PNG screenshot or standalone HTML.</div>
+          <div class="muted xs">Ready for Messenger, WhatsApp, or Email — export as a crisp 2x PNG screenshot or standalone HTML.</div>
         </div>
         <button class="icon-btn" id="btnCloseMockup" aria-label="Close">&times;</button>
       </div>
@@ -550,15 +685,15 @@
           <button class="seg-btn active" id="btnViewportMobile" data-width="390">Mobile (390px)</button>
           <button class="seg-btn" id="btnViewportDesktop" data-width="1200">Desktop (1200px)</button>
         </div>
-        <label class="checkbox-inline">
+        <label class="checkbox-inline small">
           <input type="checkbox" id="chkShowBanner" checked />
           <span>Show "Prepared by Mark Kevin" banner</span>
         </label>
         <div class="toolbar-spacer"></div>
-        <button class="btn btn-secondary" id="btnRegenerateMockup">Regenerate Copy</button>
-        <button class="btn btn-primary" id="btnExportPng">Export PNG Screenshot</button>
-        <button class="btn btn-secondary" id="btnDownloadHtml">Download HTML</button>
-        <button class="btn btn-secondary" id="btnOpenTab">Open Full Tab</button>
+        <button class="btn btn-secondary btn-sm" id="btnRegenerateMockup">Regenerate Copy</button>
+        <button class="btn btn-accent btn-sm" id="btnExportPng">Export PNG Screenshot</button>
+        <button class="btn btn-secondary btn-sm" id="btnDownloadHtml">Download HTML</button>
+        <button class="btn btn-secondary btn-sm" id="btnOpenTab">Open Full Tab</button>
       </div>
       <div class="modal-preview-stage" id="mockupStage">
         <div class="preview-frame-shell mobile" id="previewFrameShell">
@@ -568,7 +703,7 @@
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>
 </body>
