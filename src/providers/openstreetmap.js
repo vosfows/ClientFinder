@@ -1,5 +1,7 @@
 import dns from 'node:dns';
 import { getNichePreset } from '../config/niches.js';
+import { sanitizeCityName, stripBoundarySegments } from '../audit/geo-accuracy.js';
+import { buildMapsSearchUrl } from '../utils/maps-link.js';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -113,16 +115,20 @@ function normalizeOsmElement(el, niche, location) {
 
   const lat = el.lat ?? el.center?.lat;
   const lon = el.lon ?? el.center?.lon;
-  const mapsUrl = lat != null && lon != null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lon}` : null;
+  const city = sanitizeCityName(tags['addr:city'], location);
+  const address = stripBoundarySegments(formatOsmAddress({ ...tags, 'addr:city': city }, city));
+  const mapsUrl = buildMapsSearchUrl({ name, address, city, lat, lng: lon });
 
   return {
     name,
     niche,
-    city: (tags['addr:city'] || location || '').trim(),
-    address: formatOsmAddress(tags, location),
+    city,
+    address,
     source_provider: 'openstreetmap',
     external_id: `osm:${el.type || 'node'}:${el.id}`,
     google_maps_url: mapsUrl,
+    geo_lat: lat != null && Number.isFinite(Number(lat)) ? Number(lat) : null,
+    geo_lng: lon != null && Number.isFinite(Number(lon)) ? Number(lon) : null,
     phone_raw: [tags.phone, tags['contact:phone'], tags['contact:mobile']].filter(Boolean).join(' / ') || null,
     email: tags.email || tags['contact:email'] || null,
     facebook_url: tags['contact:facebook'] || tags.facebook || null,
@@ -237,12 +243,13 @@ async function searchPhotonPois(preset, niche, location, bbox, fetchImpl) {
     const coords = Array.isArray(f.geometry?.coordinates) ? f.geometry.coordinates : [];
     const lon = enriched?.lon ?? coords[0];
     const lat = enriched?.lat ?? coords[1];
-    const mapsUrl = lat != null && lon != null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lon}` : null;
 
-    const city = String(tags['addr:city'] || props.city || props.district || location || '').trim();
-    const address =
-      formatOsmAddress(tags, city) ||
-      [props.housenumber, props.street, props.district, props.city || location].filter(Boolean).join(', ');
+    const city = sanitizeCityName(tags['addr:city'] || props.city || props.district, location);
+    const address = stripBoundarySegments(
+      formatOsmAddress({ ...tags, 'addr:city': city }, city) ||
+        [props.housenumber, props.street, props.district, city].filter(Boolean).join(', ')
+    );
+    const mapsUrl = buildMapsSearchUrl({ name, address, city, lat, lng: lon });
 
     out.push({
       name,
@@ -252,6 +259,8 @@ async function searchPhotonPois(preset, niche, location, bbox, fetchImpl) {
       source_provider: 'openstreetmap',
       external_id: `osm:${props.osm_type || 'node'}:${osmId}`,
       google_maps_url: mapsUrl,
+      geo_lat: lat != null && Number.isFinite(Number(lat)) ? Number(lat) : null,
+      geo_lng: lon != null && Number.isFinite(Number(lon)) ? Number(lon) : null,
       phone_raw: [tags.phone, tags['contact:phone'], tags['contact:mobile']].filter(Boolean).join(' / ') || null,
       email: tags.email || tags['contact:email'] || null,
       facebook_url: tags['contact:facebook'] || tags.facebook || null,
@@ -296,16 +305,20 @@ async function searchNominatimPois(preset, niche, location, fetchImpl) {
       const addr = item.address || {};
       const lat = item.lat;
       const lon = item.lon;
-      const mapsUrl = lat != null && lon != null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lon}` : null;
+      const city = sanitizeCityName(addr.city || addr.town || addr.municipality, location);
+      const address = stripBoundarySegments(item.display_name || '');
+      const mapsUrl = buildMapsSearchUrl({ name, address, city, lat, lng: lon });
 
       return {
         name,
         niche,
-        city: String(addr.city || addr.town || addr.municipality || location || '').trim(),
-        address: String(item.display_name || '').trim(),
+        city,
+        address,
         source_provider: 'openstreetmap',
         external_id: `osm:${item.osm_type || 'node'}:${item.osm_id || name}`,
         google_maps_url: mapsUrl,
+        geo_lat: lat != null && Number.isFinite(Number(lat)) ? Number(lat) : null,
+        geo_lng: lon != null && Number.isFinite(Number(lon)) ? Number(lon) : null,
         phone_raw: [extra.phone, extra['contact:phone'], extra['contact:mobile']].filter(Boolean).join(' / ') || null,
         email: extra.email || extra['contact:email'] || null,
         facebook_url: extra['contact:facebook'] || extra.facebook || null,

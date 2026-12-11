@@ -1,5 +1,8 @@
 import { normalizePhPhone } from '../utils/ph-phone.js';
 import { normalizeWebsiteUrl, extractRootDomain, classifySocialUrl } from '../utils/url-normalize.js';
+import { normalizeTextKey } from '../utils/text-normalize.js';
+import { classifyGeoAccuracy } from '../audit/geo-accuracy.js';
+import { classifyBusinessState } from '../audit/business-status.js';
 
 export const VALID_STAGES = ['New', 'Contacted', 'Replied', 'Call Booked', 'Won', 'Lost', 'Skip'];
 const TERMINAL_STAGES = new Set(['Won', 'Lost', 'Skip']);
@@ -11,15 +14,6 @@ const PROVIDER_PRIORITY = {
   csv: 1,
   openstreetmap: 1,
 };
-
-function normalizeTextKey(str) {
-  return String(str || '')
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
 
 function addDaysIso(nowIso, days) {
   const dt = new Date(nowIso);
@@ -92,18 +86,33 @@ export function createLeadsRepo(db) {
     if (social.platform === 'instagram' && !instagramUrl) instagramUrl = websiteUrl;
     if (social.platform === 'tiktok' && !tiktokUrl) tiktokUrl = websiteUrl;
 
+    const geoLat = Number(candidate.geo_lat);
+    const geoLng = Number(candidate.geo_lng);
+    const hasCoords = Number.isFinite(geoLat) && Number.isFinite(geoLng);
+    const city = String(candidate.city || '').trim();
+    const address = String(candidate.address || '').trim();
+    const geo = classifyGeoAccuracy({
+      lat: hasCoords ? geoLat : null,
+      lng: hasCoords ? geoLng : null,
+      city,
+      address,
+      businessStatus: candidate.business_status || null,
+      mapsUrl: normalizeWebsiteUrl(candidate.google_maps_url),
+    });
+
     return {
       name: String(candidate.name || '').trim(),
       name_normalized: normalizeTextKey(candidate.name),
       niche: String(candidate.niche || 'local_service').trim(),
-      city: String(candidate.city || '').trim(),
+      city,
       city_normalized: normalizeTextKey(candidate.city),
-      address: String(candidate.address || '').trim(),
+      address,
       source_provider: candidate.source_provider || 'manual',
       provider_priority: PROVIDER_PRIORITY[candidate.source_provider] || 1,
       external_id: candidate.external_id ? String(candidate.external_id) : null,
       google_maps_url: normalizeWebsiteUrl(candidate.google_maps_url),
       business_status: candidate.business_status || null,
+      business_state: classifyBusinessState(candidate.business_status),
       rating: candidate.rating != null && Number.isFinite(Number(candidate.rating)) ? Number(candidate.rating) : null,
       review_count:
         candidate.review_count != null && Number.isFinite(Number(candidate.review_count))
@@ -121,6 +130,10 @@ export function createLeadsRepo(db) {
       tiktok_url: tiktokUrl,
       website_url: websiteUrl,
       root_domain: rootDomain,
+      geo_lat: hasCoords ? geoLat : null,
+      geo_lng: hasCoords ? geoLng : null,
+      geo_accuracy: geo.level,
+      geo_accuracy_reason: geo.reasons.join('; '),
     };
   }
 
@@ -157,13 +170,15 @@ export function createLeadsRepo(db) {
             source_provider, provider_priority, external_id, google_maps_url, business_status,
             rating, review_count, phone_raw, phone_normalized, phone_display, phone_e164,
             phone_is_mobile, wa_me_url, email, facebook_url, instagram_url, tiktok_url,
-            website_url, root_domain, created_at, updated_at
+            website_url, root_domain, geo_lat, geo_lng, geo_accuracy, geo_accuracy_reason,
+            business_state, created_at, updated_at
           ) VALUES (
             ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?
           )
         `)
         .run(
@@ -193,6 +208,11 @@ export function createLeadsRepo(db) {
           norm.tiktok_url,
           norm.website_url,
           norm.root_domain,
+          norm.geo_lat,
+          norm.geo_lng,
+          norm.geo_accuracy,
+          norm.geo_accuracy_reason,
+          norm.business_state,
           nowIso,
           nowIso
         );
@@ -220,7 +240,10 @@ export function createLeadsRepo(db) {
       updates.review_count = norm.review_count;
     }
     if (norm.google_maps_url && !existing.google_maps_url) updates.google_maps_url = norm.google_maps_url;
-    if (norm.business_status && !existing.business_status) updates.business_status = norm.business_status;
+    if (norm.business_status && norm.business_status !== existing.business_status) {
+      updates.business_status = norm.business_status;
+      updates.business_state = norm.business_state;
+    }
     if (norm.address && !existing.address) updates.address = norm.address;
     if (norm.city && !existing.city) {
       updates.city = norm.city;
@@ -243,11 +266,28 @@ export function createLeadsRepo(db) {
       updates.root_domain = norm.root_domain;
       websiteAddedOrChanged = true;
     }
+    if (norm.geo_lat != null && norm.geo_lng != null && (existing.geo_lat == null || isHigherFidelity)) {
+      updates.geo_lat = norm.geo_lat;
+      updates.geo_lng = norm.geo_lng;
+    }
 
     const keys = Object.keys(updates);
     if (keys.length === 0) {
       return { action: 'skipped', needsReaudit: false, lead: getLead(existing.id) };
     }
+
+    // Re-run the accuracy check against the merged record so the Maps filter
+    // never trusts a flag that an enrichment just invalidated
+    const mergedGeo = classifyGeoAccuracy({
+      lat: updates.geo_lat ?? existing.geo_lat,
+      lng: updates.geo_lng ?? existing.geo_lng,
+      city: updates.city ?? existing.city,
+      address: updates.address ?? existing.address,
+      businessStatus: updates.business_status ?? existing.business_status,
+      mapsUrl: updates.google_maps_url ?? existing.google_maps_url,
+    });
+    updates.geo_accuracy = mergedGeo.level;
+    updates.geo_accuracy_reason = mergedGeo.reasons.join('; ');
 
     updates.updated_at = nowIso;
     const setSql = Object.keys(updates)
@@ -283,6 +323,30 @@ export function createLeadsRepo(db) {
     }
     if (filters.manual_check === true || filters.manual_check === '1' || filters.manual_check === 'true') {
       where.push('needs_manual_check = 1');
+    }
+    // Maps presence: 'rated' means a Google listing carries stars/reviews,
+    // 'rated_no_site' is the walk-in set — listed and rated, no website yet
+    if (filters.maps === 'rated') {
+      where.push('(rating IS NOT NULL OR review_count IS NOT NULL)');
+    } else if (filters.maps === 'rated_no_site') {
+      where.push("(rating IS NOT NULL OR review_count IS NOT NULL)");
+      where.push("(website_url IS NULL OR TRIM(website_url) = '')");
+    } else if (filters.maps === 'no_site') {
+      where.push("(website_url IS NULL OR TRIM(website_url) = '')");
+    }
+    if (filters.geo && ['ok', 'rough', 'bad'].includes(filters.geo)) {
+      where.push('geo_accuracy = ?');
+      params.push(filters.geo);
+    }
+    // Store status from the Maps listing: open shops only, or the closed ones
+    // worth skipping outright
+    if (filters.status === 'open') {
+      where.push("business_state = 'operational'");
+    } else if (filters.status === 'closed') {
+      where.push("business_state IN ('temporarily_closed', 'permanently_closed')");
+    } else if (filters.status === 'temporarily_closed' || filters.status === 'permanently_closed') {
+      where.push('business_state = ?');
+      params.push(filters.status);
     }
     if (filters.q && String(filters.q).trim()) {
       const like = `%${String(filters.q).trim().toLowerCase()}%`;
@@ -675,6 +739,7 @@ export function createLeadsRepo(db) {
           AND tier = 'Hot'
           AND do_not_contact = 0
           AND needs_manual_check = 0
+          AND COALESCE(business_state, 'unknown') NOT IN ('temporarily_closed', 'permanently_closed')
           AND email IS NOT NULL AND TRIM(email) != ''
         ORDER BY score DESC, COALESCE(review_count, 0) DESC, id ASC
         LIMIT ?

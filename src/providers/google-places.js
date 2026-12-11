@@ -12,6 +12,7 @@ const FIELD_MASK = [
   'places.userRatingCount',
   'places.googleMapsUri',
   'places.businessStatus',
+  'places.location',
   'nextPageToken',
 ].join(',');
 
@@ -94,6 +95,14 @@ export async function discoverGooglePlaces({
         source_provider: 'google_places',
         external_id: String(place.id || `${name}:${location}`),
         google_maps_url: place.googleMapsUri || null,
+        geo_lat:
+          place.location?.latitude != null && Number.isFinite(Number(place.location.latitude))
+            ? Number(place.location.latitude)
+            : null,
+        geo_lng:
+          place.location?.longitude != null && Number.isFinite(Number(place.location.longitude))
+            ? Number(place.location.longitude)
+            : null,
         phone_raw: place.nationalPhoneNumber || place.internationalPhoneNumber || null,
         website_url: place.websiteUri || null,
         rating: place.rating != null ? Number(place.rating) : null,

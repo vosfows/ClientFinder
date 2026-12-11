@@ -31,6 +31,30 @@ function safeHref(url) {
   return null;
 }
 
+// Maps accuracy flag from the API: 'ok' stays quiet, 'rough' and 'bad' are
+// visible on the row so a bad pin never gets walked to.
+function geoBadge(lead) {
+  if (isClosedLead(lead)) return statusBadge(lead);
+  const level = lead.geo_accuracy;
+  if (!level || level === 'ok') return '';
+  const label = level === 'bad' ? 'Bad Map Data' : 'Rough Map Data';
+  const reason = esc(lead.geo_accuracy_reason || '');
+  return ` · <span class="badge badge-geo-${esc(level)}" title="${reason}">${label}</span>`;
+}
+
+function isClosedLead(lead) {
+  return lead.business_state === 'temporarily_closed' || lead.business_state === 'permanently_closed';
+}
+
+// A closed store is not a map-accuracy problem, it is a do-not-visit problem.
+function statusBadge(lead) {
+  if (!isClosedLead(lead)) return '';
+  const permanent = lead.business_state === 'permanently_closed';
+  const label = permanent ? 'Permanently Closed' : 'Temporarily Closed';
+  const raw = esc(lead.business_status || '');
+  return ` · <span class="badge ${permanent ? 'badge-closed' : 'badge-temp'}" title="${raw}">${label}</span>`;
+}
+
 let toastTimer = null;
 function toast(message, durationMs = 3000) {
   const el = document.getElementById('toast');
@@ -190,11 +214,17 @@ async function loadLeads() {
   const tier = document.getElementById('filterTier').value;
   const niche = document.getElementById('filterNiche').value;
   const manual = document.getElementById('filterManualCheck').checked;
+  const maps = document.getElementById('filterMaps').value;
+  const geo = document.getElementById('filterGeo').value;
+  const status = document.getElementById('filterStatus').value;
   if (q) params.set('q', q);
   if (stage !== 'all') params.set('stage', stage);
   if (tier !== 'all') params.set('tier', tier);
   if (niche !== 'all') params.set('niche', niche);
   if (manual) params.set('manual_check', '1');
+  if (maps !== 'all') params.set('maps', maps);
+  if (geo !== 'all') params.set('geo', geo);
+  if (status !== 'all') params.set('status', status);
 
   document.getElementById('btnExportCsv').href = `/api/leads/export.csv?${params.toString()}`;
   const { leads } = await api(`/api/leads?${params.toString()}`);
@@ -227,6 +257,11 @@ async function loadLeads() {
           <td>
             <div>${esc(l.website_status)}</div>
             <div class="muted small">${esc(l.website_url || 'No website')}</div>
+            <div class="muted small">${
+              l.rating != null || l.review_count != null
+                ? `★${Number(l.rating || 0).toFixed(1)} · ${Number(l.review_count || 0)} reviews`
+                : 'No Maps rating'
+            }${geoBadge(l)}</div>
           </td>
           <td class="small">${esc(contacts || 'None yet')}</td>
           <td><span class="badge badge-stage">${esc(l.stage)}</span></td>
@@ -306,6 +341,18 @@ function renderLeadDrawer(lead) {
     ${
       lead.needs_manual_check
         ? '<div class="alert-banner">Manual check needed: this site blocked automated inspection (WAF/403). Glance at their live site before messaging — pitches will not claim it is down.</div>'
+        : ''
+    }
+
+    ${
+      lead.geo_accuracy === 'bad' || lead.geo_accuracy === 'rough'
+        ? `<div class="alert-banner">Map data is ${esc(lead.geo_accuracy)} — ${esc(lead.geo_accuracy_reason || 'pin or address is incomplete')}. Verify the pin in Google Maps before a visit or a mailer.</div>`
+        : ''
+    }
+
+    ${
+      isClosedLead(lead)
+        ? `<div class="alert-banner">${lead.business_state === 'permanently_closed' ? 'Google Maps marks this store permanently closed.' : 'Google Maps marks this store temporarily closed.'} Do not send outreach until the listing shows it operating again.</div>`
         : ''
     }
 
@@ -922,7 +969,7 @@ function bindEvents() {
     switchView('leads');
   };
 
-  ['filterSearch', 'filterStage', 'filterTier', 'filterNiche', 'filterManualCheck'].forEach((id) => {
+  ['filterSearch', 'filterStage', 'filterTier', 'filterNiche', 'filterMaps', 'filterGeo', 'filterStatus', 'filterManualCheck'].forEach((id) => {
     document.getElementById(id).addEventListener(id === 'filterSearch' ? 'input' : 'change', loadLeads);
   });
 

@@ -1,6 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { classifyGeoAccuracy, parseLatLngFromMapsUrl, sanitizeCityName, stripBoundarySegments } from '../audit/geo-accuracy.js';
+import { classifyBusinessState } from '../audit/business-status.js';
+import { buildMapsSearchUrl, isCoordinateOnlyMapsUrl } from '../utils/maps-link.js';
+import { normalizeTextKey } from '../utils/text-normalize.js';
 
 export const DEFAULT_SETTINGS = {
   sender_name: 'Mark Kevin',
@@ -204,6 +208,139 @@ function applyV2Migrations(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_leads_email_seq ON leads(stage, do_not_contact, email_sequence_enabled);');
 }
 
+// Geo columns arrive after v2 shipped. Existing rows are backfilled from the
+// data already on the record so the Maps filters work immediately after upgrade.
+const GEO_LEADS_COLUMNS = [
+  ['geo_lat', 'REAL'],
+  ['geo_lng', 'REAL'],
+  ['geo_accuracy', 'TEXT'],
+  ['geo_accuracy_reason', 'TEXT'],
+  ['business_state', 'TEXT'],
+];
+
+function applyGeoMigrations(db) {
+  const existingCols = new Set(db.prepare('PRAGMA table_info(leads)').all().map((c) => c.name));
+  for (const [colName, colDef] of GEO_LEADS_COLUMNS) {
+    if (!existingCols.has(colName)) {
+      db.exec(`ALTER TABLE leads ADD COLUMN ${colName} ${colDef};`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_geo_accuracy ON leads(geo_accuracy);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_rating ON leads(rating, review_count);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_business_state ON leads(business_state);');
+  backfillBusinessStates(db);
+  backfillCityNames(db);
+  backfillMapsUrls(db);
+  backfillGeoAccuracy(db);
+}
+
+// Maps status strings arrive as Google enums or Serper labels; store one
+// normalized value so the closed-store filter is an index lookup.
+function backfillBusinessStates(db, batchSize = 500) {
+  const rows = db
+    .prepare(`
+      SELECT id, business_status
+      FROM leads
+      WHERE business_state IS NULL
+      LIMIT ?
+    `)
+    .all(batchSize);
+  if (rows.length === 0) return;
+
+  const update = db.prepare('UPDATE leads SET business_state = ? WHERE id = ?');
+  for (const row of rows) {
+    update.run(classifyBusinessState(row.business_status), row.id);
+  }
+}
+
+// Rows written before the boundary filter existed carry OSM relation names in
+// city/address. Clean them so the Maps link and the geo check both read true.
+function backfillCityNames(db, batchSize = 500) {
+  const rows = db
+    .prepare(`
+      SELECT id, city, address
+      FROM leads
+      WHERE city LIKE '%oundary%' OR city LIKE '%elineation%' OR address LIKE '%oundary%' OR address LIKE '%elineation%'
+      LIMIT ?
+    `)
+    .all(batchSize);
+  if (rows.length === 0) return;
+
+  const update = db.prepare(
+    'UPDATE leads SET city = ?, city_normalized = ?, address = ?, geo_accuracy = NULL, geo_accuracy_reason = NULL WHERE id = ?'
+  );
+  for (const row of rows) {
+    const city = sanitizeCityName(row.city, '');
+    const address = stripBoundarySegments(row.address);
+    if (city === row.city && address === row.address) continue;
+    update.run(city, normalizeTextKey(city), address, row.id);
+  }
+}
+
+// Older OSM leads stored a coordinate search link, which opens on a bare pin
+// instead of the store's Maps card. A second pass catches name-based links that
+// still embed a boundary description from before the city cleanup ran.
+function backfillMapsUrls(db, batchSize = 500) {
+  const rows = db
+    .prepare(`
+      SELECT id, name, address, city, google_maps_url, geo_lat, geo_lng
+      FROM leads
+      WHERE google_maps_url LIKE '%/maps/search/%'
+      LIMIT ?
+    `)
+    .all(batchSize);
+  if (rows.length === 0) return;
+
+  const update = db.prepare('UPDATE leads SET google_maps_url = ?, geo_lat = ?, geo_lng = ? WHERE id = ?');
+  for (const row of rows) {
+    const decoded = safeDecode(row.google_maps_url);
+    const needsRebuild =
+      isCoordinateOnlyMapsUrl(row.google_maps_url) || /\b(?:boundary|delineation)\b/i.test(decoded);
+    if (!needsRebuild) continue;
+    if (!String(row.name || '').trim()) continue;
+
+    const coords = parseLatLngFromMapsUrl(row.google_maps_url);
+    const lat = row.geo_lat ?? coords?.lat ?? null;
+    const lng = row.geo_lng ?? coords?.lng ?? null;
+    const nextUrl = buildMapsSearchUrl({ name: row.name, address: row.address, city: row.city, lat, lng });
+    if (!nextUrl) continue;
+    update.run(nextUrl, lat, lng, row.id);
+  }
+}
+
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(String(value || ''));
+  } catch {
+    return String(value || '');
+  }
+}
+
+function backfillGeoAccuracy(db, batchSize = 500) {
+  const pending = db
+    .prepare(`
+      SELECT id, city, address, business_status, google_maps_url, geo_lat, geo_lng
+      FROM leads
+      WHERE geo_accuracy IS NULL
+      LIMIT ?
+    `)
+    .all(batchSize);
+  if (pending.length === 0) return;
+
+  const update = db.prepare('UPDATE leads SET geo_accuracy = ?, geo_accuracy_reason = ? WHERE id = ?');
+  for (const row of pending) {
+    const result = classifyGeoAccuracy({
+      lat: row.geo_lat,
+      lng: row.geo_lng,
+      city: row.city,
+      address: row.address,
+      businessStatus: row.business_status,
+      mapsUrl: row.google_maps_url,
+    });
+    update.run(result.level, result.reasons.join('; '), row.id);
+  }
+}
+
 export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   if (dbPath !== ':memory:') {
     const resolved = path.resolve(dbPath);
@@ -219,6 +356,7 @@ export function openDatabase(dbPath = 'data/ph-client-finder.db') {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA_SQL);
   applyV2Migrations(db);
+  applyGeoMigrations(db);
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {

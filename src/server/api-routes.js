@@ -127,6 +127,9 @@ export function registerApiRoutes(
       niche: query.get('niche') || undefined,
       campaign_id: query.get('campaign_id') || undefined,
       manual_check: query.get('manual_check') || undefined,
+      maps: query.get('maps') || undefined,
+      geo: query.get('geo') || undefined,
+      status: query.get('status') || undefined,
       q: query.get('q') || undefined,
       limit: query.get('limit') ? Number(query.get('limit')) : undefined,
     });
@@ -139,6 +142,9 @@ export function registerApiRoutes(
       tier: query.get('tier') || undefined,
       niche: query.get('niche') || undefined,
       manual_check: query.get('manual_check') || undefined,
+      maps: query.get('maps') || undefined,
+      geo: query.get('geo') || undefined,
+      status: query.get('status') || undefined,
       q: query.get('q') || undefined,
       limit: 500,
     });
@@ -159,6 +165,9 @@ export function registerApiRoutes(
       facebook_url: l.facebook_url || '',
       rating: l.rating ?? '',
       review_count: l.review_count ?? '',
+      geo_accuracy: l.geo_accuracy || '',
+      geo_accuracy_reason: l.geo_accuracy_reason || '',
+      business_state: l.business_state || '',
       next_followup_at: l.next_followup_at ? l.next_followup_at.slice(0, 10) : '',
       notes: l.notes || '',
     }));
@@ -179,6 +188,9 @@ export function registerApiRoutes(
       'facebook_url',
       'rating',
       'review_count',
+      'geo_accuracy',
+      'geo_accuracy_reason',
+      'business_state',
       'next_followup_at',
       'notes',
     ]);

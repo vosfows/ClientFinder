@@ -70,6 +70,8 @@ export async function discoverSerper({
       source_provider: 'serper',
       external_id: String(p.cid || p.placeId || `${p.title}:${p.address || location}`),
       google_maps_url: p.cid ? `https://maps.google.com/?cid=${p.cid}` : null,
+      geo_lat: p.latitude != null && Number.isFinite(Number(p.latitude)) ? Number(p.latitude) : null,
+      geo_lng: p.longitude != null && Number.isFinite(Number(p.longitude)) ? Number(p.longitude) : null,
       phone_raw: p.phoneNumber || null,
       website_url: p.website || null,
       rating: p.rating != null ? Number(p.rating) : null,

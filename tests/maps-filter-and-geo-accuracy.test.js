@@ -1,0 +1,467 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDatabase } from '../src/db/database.js';
+import { createLeadsRepo } from '../src/db/leads-repo.js';
+import { createAppServer } from '../src/server/server.js';
+import { buildMapsSearchUrl, isCoordinateOnlyMapsUrl } from '../src/utils/maps-link.js';
+import { discoverOpenStreetMap } from '../src/providers/openstreetmap.js';
+import {
+  classifyGeoAccuracy,
+  extractPlaceFromBoundary,
+  isBoundaryNoise,
+  isValidPhCoordinate,
+  parseLatLngFromMapsUrl,
+  sanitizeCityName,
+  stripBoundarySegments,
+} from '../src/audit/geo-accuracy.js';
+import { classifyBusinessState, isClosedState, businessStateLabel } from '../src/audit/business-status.js';
+
+test('classifyGeoAccuracy rejects closed, pinless, and out-of-country Maps records', () => {
+  const closed = classifyGeoAccuracy({
+    lat: 14.5,
+    lng: 121.0,
+    city: 'Makati',
+    address: '123 Ayala Ave',
+    businessStatus: 'CLOSED_PERMANENTLY',
+  });
+  assert.equal(closed.level, 'bad');
+  assert.match(closed.reasons[0], /CLOSED_PERMANENTLY/);
+
+  const pinless = classifyGeoAccuracy({ city: 'Makati', address: '123 Ayala Ave' });
+  assert.equal(pinless.level, 'bad');
+  assert.match(pinless.reasons[0], /No usable Philippine coordinates/);
+
+  const abroad = classifyGeoAccuracy({ lat: 51.5, lng: -0.12, city: 'London', address: '10 Downing St' });
+  assert.equal(abroad.level, 'bad');
+
+  // A Google Maps URL is enough to recover the pin when the provider omitted it
+  const fromUrl = classifyGeoAccuracy({
+    city: 'Makati',
+    address: '123 Ayala Ave',
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=14.5547,121.0244',
+  });
+  assert.equal(fromUrl.level, 'ok');
+});
+
+test('classifyGeoAccuracy flags OSM boundary labels and city-only addresses as rough', () => {
+  const boundary = classifyGeoAccuracy({
+    lat: 14.5299,
+    lng: 121.0716,
+    city: "Delineation of Pateros' Boundary Claim",
+    address: 'J. P. Rizal Extension, Delineation of Pateros\' Boundary Claim',
+  });
+  assert.equal(boundary.level, 'rough');
+  assert.match(boundary.reasons.join(' '), /boundary description/);
+
+  const cityOnly = classifyGeoAccuracy({ lat: 14.5176, lng: 121.0509, city: 'Taguig', address: 'Taguig' });
+  assert.equal(cityOnly.level, 'rough');
+  assert.match(cityOnly.reasons.join(' '), /repeats the city name/);
+
+  const noStreet = classifyGeoAccuracy({ lat: 14.5176, lng: 121.0509, city: 'Taguig', address: '' });
+  assert.equal(noStreet.level, 'rough');
+
+  const clean = classifyGeoAccuracy({
+    lat: 14.5176,
+    lng: 121.0509,
+    city: 'Taguig',
+    address: '32 M. L. Quezon St, Poblacion',
+  });
+  assert.equal(clean.level, 'ok');
+  assert.deepEqual(clean.reasons, []);
+});
+
+test('sanitizeCityName and stripBoundarySegments remove OSM boundary noise', () => {
+  assert.equal(isBoundaryNoise("Delineation of Pateros' Boundary Claim"), true);
+  assert.equal(isBoundaryNoise('Taguig'), false);
+  assert.equal(extractPlaceFromBoundary("Delineation of Pateros' Boundary Claim"), 'Pateros');
+  assert.equal(extractPlaceFromBoundary('Taguig'), '');
+  assert.equal(sanitizeCityName("Delineation of Pateros' Boundary Claim", 'Pateros'), 'Pateros');
+  assert.equal(sanitizeCityName("Delineation of Pateros' Boundary Claim", ''), 'Pateros');
+  assert.equal(sanitizeCityName('Taguig', 'Pateros'), 'Taguig');
+  assert.equal(sanitizeCityName('', 'Taguig'), 'Taguig');
+  assert.equal(
+    stripBoundarySegments("J. P. Rizal Extension, Delineation of Pateros' Boundary Claim, Pateros"),
+    'J. P. Rizal Extension, Pateros'
+  );
+});
+
+test('parseLatLngFromMapsUrl handles search, @, and !3d!4d URL shapes', () => {
+  assert.deepEqual(parseLatLngFromMapsUrl('https://www.google.com/maps/search/?api=1&query=14.5547,121.0244'), {
+    lat: 14.5547,
+    lng: 121.0244,
+  });
+  assert.deepEqual(parseLatLngFromMapsUrl('https://www.google.com/maps/@14.5547,121.0244,17z'), {
+    lat: 14.5547,
+    lng: 121.0244,
+  });
+  assert.deepEqual(parseLatLngFromMapsUrl('https://www.google.com/maps/place/X/data=!3d14.5547!4d121.0244'), {
+    lat: 14.5547,
+    lng: 121.0244,
+  });
+  assert.equal(parseLatLngFromMapsUrl('https://maps.google.com/?cid=123'), null);
+  assert.equal(isValidPhCoordinate(14.5547, 121.0244), true);
+  assert.equal(isValidPhCoordinate(0, 0), false);
+});
+
+test('Maps and geo filters separate rated/no-website leads from accurate pins', () => {
+  const db = openDatabase(':memory:');
+  const leads = createLeadsRepo(db);
+
+  const ratedNoSite = leads.upsertOrEnrichLead({
+    name: 'Taguig Fade Studio',
+    niche: 'barbershop',
+    city: 'Taguig',
+    address: 'Taguig',
+    source_provider: 'serper',
+    external_id: 'serper:100',
+    rating: 4.6,
+    review_count: 40,
+    website_url: null,
+    geo_lat: 14.5176,
+    geo_lng: 121.0509,
+    google_maps_url: 'https://maps.google.com/?cid=100',
+  }).lead;
+  assert.equal(ratedNoSite.geo_accuracy, 'rough');
+
+  const ratedWithSite = leads.upsertOrEnrichLead({
+    name: 'BGC Barbers',
+    niche: 'barbershop',
+    city: 'Taguig',
+    address: '32 M. L. Quezon St, Poblacion',
+    source_provider: 'serper',
+    external_id: 'serper:101',
+    rating: 4.9,
+    review_count: 210,
+    website_url: 'https://bgcbarbers.ph',
+    geo_lat: 14.5512,
+    geo_lng: 121.0488,
+    google_maps_url: 'https://maps.google.com/?cid=101',
+  }).lead;
+  assert.equal(ratedWithSite.geo_accuracy, 'ok');
+
+  const closed = leads.upsertOrEnrichLead({
+    name: 'Closed Cuts',
+    niche: 'barbershop',
+    city: 'Pateros',
+    address: '7 A. Luna St',
+    source_provider: 'serper',
+    external_id: 'serper:102',
+    rating: 4.1,
+    review_count: 12,
+    business_status: 'CLOSED_PERMANENTLY',
+    geo_lat: 14.5299,
+    geo_lng: 121.0716,
+    google_maps_url: 'https://maps.google.com/?cid=102',
+  }).lead;
+  assert.equal(closed.geo_accuracy, 'bad');
+
+  const unrated = leads.upsertOrEnrichLead({
+    name: 'OSM Corner Salon',
+    niche: 'salon',
+    city: 'Taguig',
+    address: '5 Mabini St',
+    source_provider: 'openstreetmap',
+    external_id: 'osm:node:9',
+    geo_lat: 14.53,
+    geo_lng: 121.06,
+    google_maps_url: 'https://www.google.com/maps/search/?api=1&query=14.53,121.06',
+  }).lead;
+  assert.equal(unrated.rating, null);
+
+  const ratedNoSiteIds = leads.listLeads({ maps: 'rated_no_site' }).map((l) => l.id).sort((a, b) => a - b);
+  assert.deepEqual(ratedNoSiteIds, [ratedNoSite.id, closed.id].sort((a, b) => a - b));
+
+  const ratedIds = leads.listLeads({ maps: 'rated' }).map((l) => l.id);
+  assert.equal(ratedIds.length, 3);
+  assert.ok(!ratedIds.includes(unrated.id));
+
+  const roughIds = leads.listLeads({ geo: 'rough' }).map((l) => l.id);
+  assert.deepEqual(roughIds, [ratedNoSite.id]);
+
+  const badIds = leads.listLeads({ geo: 'bad' }).map((l) => l.id);
+  assert.deepEqual(badIds, [closed.id]);
+
+  const combined = leads.listLeads({ maps: 'rated_no_site', geo: 'bad' }).map((l) => l.id);
+  assert.deepEqual(combined, [closed.id]);
+
+  db.close();
+});
+
+test('openDatabase backfills geo_accuracy for leads written before the geo columns existed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phcf-geo-'));
+  const dbPath = path.join(dir, 'leads.db');
+
+  const first = openDatabase(dbPath);
+  first
+    .prepare(
+      `INSERT INTO leads (name, name_normalized, niche, city, city_normalized, address, source_provider,
+        created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      "Pateros Glow",
+      'pateros glow',
+      'salon',
+      "Delineation of Pateros' Boundary Claim",
+      'pateros glow',
+      "Delineation of Pateros' Boundary Claim",
+      'openstreetmap',
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z'
+    );
+  first.close();
+
+  const reopened = openDatabase(dbPath);
+  const row = reopened.prepare('SELECT geo_accuracy, geo_accuracy_reason FROM leads').get();
+  assert.equal(row.geo_accuracy, 'bad');
+  assert.match(row.geo_accuracy_reason, /coordinates/);
+  reopened.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('buildMapsSearchUrl targets the store card, not a bare pin', () => {
+  const url = buildMapsSearchUrl({
+    name: "David's Salon",
+    address: '32 M. L. Quezon St, Poblacion',
+    city: 'Taguig',
+    lat: 14.5176,
+    lng: 121.0509,
+  });
+  assert.match(url, /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=/);
+  assert.match(decodeURIComponent(url), /David's Salon, 32 M\. L\. Quezon St, Poblacion, Philippines/);
+  assert.equal(isCoordinateOnlyMapsUrl(url), false);
+
+  const cityOnly = buildMapsSearchUrl({ name: 'Cre8 Salon', city: 'Taguig', lat: 1, lng: 2 });
+  assert.match(decodeURIComponent(cityOnly), /Cre8 Salon, Taguig, Philippines/);
+
+  const noName = buildMapsSearchUrl({ city: 'Taguig', lat: 14.5176, lng: 121.0509 });
+  assert.equal(noName, 'https://www.google.com/maps/search/?api=1&query=14.5176,121.0509');
+  assert.equal(isCoordinateOnlyMapsUrl(noName), true);
+  assert.equal(isCoordinateOnlyMapsUrl('https://maps.google.com/?cid=123'), false);
+});
+
+test('discoverOpenStreetMap emits a store-name Maps link instead of a coordinate search', async () => {
+  const mockFetch = async (url) => {
+    if (String(url).includes('nominatim')) return new Response(JSON.stringify([{ lat: '14.55', lon: '121.02' }]), { status: 200 });
+    return new Response(
+      JSON.stringify({
+        elements: [
+          {
+            id: 91,
+            lat: 14.5547,
+            lon: 121.0244,
+            tags: { name: 'Studio Luxe', 'addr:city': 'Makati', 'addr:street': 'Ayala Ave', 'addr:housenumber': '12' },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const res = await discoverOpenStreetMap({ niche: 'salon', location: 'Makati', fetchImpl: mockFetch });
+  const lead = res.leads[0];
+  assert.equal(isCoordinateOnlyMapsUrl(lead.google_maps_url), false);
+  const decoded = decodeURIComponent(lead.google_maps_url);
+  assert.match(decoded, /Studio Luxe/);
+  assert.match(decoded, /Makati/);
+  assert.equal(lead.geo_lat, 14.5547);
+  assert.equal(lead.geo_lng, 121.0244);
+});
+
+test('openDatabase rewrites legacy coordinate-only Maps links to store-name search and keeps the pin', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phcf-maps-'));
+  const dbPath = path.join(dir, 'leads.db');
+
+  const first = openDatabase(dbPath);
+  first
+    .prepare(
+      `INSERT INTO leads (name, name_normalized, niche, city, city_normalized, address, source_provider,
+        google_maps_url, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      'Glow Studio Salon',
+      'glow studio salon',
+      'salon',
+      'Taguig',
+      'taguig',
+      'Taguig',
+      'openstreetmap',
+      'https://www.google.com/maps/search/?api=1&query=14.5299,121.0716',
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z'
+    );
+  first.close();
+
+  const reopened = openDatabase(dbPath);
+  const row = reopened.prepare('SELECT google_maps_url, geo_lat, geo_lng FROM leads').get();
+  assert.equal(isCoordinateOnlyMapsUrl(row.google_maps_url), false);
+  assert.match(decodeURIComponent(row.google_maps_url), /Glow Studio Salon, Taguig, Philippines/);
+  assert.equal(row.geo_lat, 14.5299);
+  assert.equal(row.geo_lng, 121.0716);
+  reopened.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('openDatabase rewrites name-based Maps links that still embed a boundary description', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phcf-mapsjunk-'));
+  const dbPath = path.join(dir, 'leads.db');
+
+  const first = openDatabase(dbPath);
+  first
+    .prepare(
+      `INSERT INTO leads (name, name_normalized, niche, city, city_normalized, address, source_provider,
+        google_maps_url, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      'Bellegente Salone de Natalie',
+      'bellegente salone de natalie',
+      'salon',
+      'Taguig',
+      'taguig',
+      '5 Mabini St',
+      'openstreetmap',
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+        "Bellegente Salone de Natalie, Delineation of Pateros' Boundary Claim, Philippines"
+      )}`,
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z'
+    );
+  first.close();
+
+  const reopened = openDatabase(dbPath);
+  const row = reopened.prepare('SELECT google_maps_url FROM leads').get();
+  const decoded = decodeURIComponent(row.google_maps_url);
+  assert.doesNotMatch(decoded, /boundary|delineation/i);
+  assert.match(decoded, /Bellegente Salone de Natalie, 5 Mabini St, Philippines/);
+  reopened.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('classifyBusinessState normalizes Google enums and Serper status labels', () => {
+  assert.equal(classifyBusinessState('CLOSED_PERMANENTLY'), 'permanently_closed');
+  assert.equal(classifyBusinessState('CLOSED_TEMPORARILY'), 'temporarily_closed');
+  assert.equal(classifyBusinessState('OPERATIONAL'), 'operational');
+  assert.equal(classifyBusinessState('Permanently closed'), 'permanently_closed');
+  assert.equal(classifyBusinessState('Temporarily closed'), 'temporarily_closed');
+  assert.equal(classifyBusinessState('Open'), 'operational');
+  assert.equal(classifyBusinessState(''), 'unknown');
+  assert.equal(classifyBusinessState(null), 'unknown');
+  assert.equal(isClosedState('temporarily_closed'), true);
+  assert.equal(isClosedState('operational'), false);
+  assert.equal(businessStateLabel('permanently_closed'), 'Permanently Closed');
+});
+
+test('status filter splits operating stores from temporarily and permanently closed', () => {
+  const db = openDatabase(':memory:');
+  const leads = createLeadsRepo(db);
+
+  const base = {
+    niche: 'salon',
+    city: 'Cebu City',
+    address: '12 Osmena Blvd',
+    source_provider: 'serper',
+    geo_lat: 10.3157,
+    geo_lng: 123.8854,
+    google_maps_url: 'https://maps.google.com/?cid=900',
+  };
+
+  const open = leads.upsertOrEnrichLead({ ...base, name: 'Open Salon', external_id: 's:1', business_status: 'OPERATIONAL', rating: 4.5, review_count: 12, email: 'open@example.ph' }).lead;
+  const temp = leads.upsertOrEnrichLead({ ...base, name: 'Paused Salon', external_id: 's:2', business_status: 'CLOSED_TEMPORARILY' }).lead;
+  const perm = leads.upsertOrEnrichLead({ ...base, name: 'Gone Salon', external_id: 's:3', business_status: 'CLOSED_PERMANENTLY' }).lead;
+  const unknown = leads.upsertOrEnrichLead({ ...base, name: 'Unknown Salon', external_id: 's:4' }).lead;
+
+  assert.equal(open.business_state, 'operational');
+  assert.equal(temp.business_state, 'temporarily_closed');
+  assert.equal(perm.business_state, 'permanently_closed');
+  assert.equal(unknown.business_state, 'unknown');
+
+  assert.deepEqual(leads.listLeads({ status: 'open' }).map((l) => l.id), [open.id]);
+  assert.deepEqual(leads.listLeads({ status: 'temporarily_closed' }).map((l) => l.id), [temp.id]);
+  assert.deepEqual(leads.listLeads({ status: 'permanently_closed' }).map((l) => l.id), [perm.id]);
+
+  const closedIds = leads.listLeads({ status: 'closed' }).map((l) => l.id).sort((a, b) => a - b);
+  assert.deepEqual(closedIds, [temp.id, perm.id].sort((a, b) => a - b));
+
+  // Auto-send never mails a store the listing says is closed
+  const autoIds = leads.listAutoInitialCandidates(20).map((l) => l.id);
+  assert.ok(!autoIds.includes(temp.id));
+  assert.ok(!autoIds.includes(perm.id));
+
+  // A later enrichment that reports the shop operational clears the closed flag
+  const reopened = leads.upsertOrEnrichLead({ ...base, name: 'Paused Salon', external_id: 's:2', business_status: 'OPERATIONAL' }).lead;
+  assert.equal(reopened.business_state, 'operational');
+
+  db.close();
+});
+
+test('openDatabase backfills business_state for leads stored before the column existed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phcf-status-'));
+  const dbPath = path.join(dir, 'leads.db');
+
+  const first = openDatabase(dbPath);
+  first
+    .prepare(
+      `INSERT INTO leads (name, name_normalized, niche, city, city_normalized, address, source_provider,
+        business_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      'Shuttered Salon',
+      'shuttered salon',
+      'salon',
+      'Cebu City',
+      'cebu city',
+      '12 Osmena Blvd',
+      'serper',
+      'CLOSED_PERMANENTLY',
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z'
+    );
+  first.close();
+
+  const reopened = openDatabase(dbPath);
+  const row = reopened.prepare('SELECT business_state FROM leads').get();
+  assert.equal(row.business_state, 'permanently_closed');
+  reopened.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('API exposes maps/geo filters on /api/leads and geo columns in CSV export', async () => {
+  const app = createAppServer({ dbPath: ':memory:', auditImpl: async () => ({ websiteStatus: 'missing', extractedContacts: {} }) });
+
+  try {
+    const created = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/leads',
+        headers: { 'content-type': 'application/json' },
+        body: { name: 'Rated No Site Barbers', niche: 'barbershop', city: 'Cebu City' },
+      })
+    ).json();
+
+    // Manual creates carry no Maps record, so seed the rating and pin directly
+    app.db
+      .prepare('UPDATE leads SET rating = ?, review_count = ?, geo_lat = ?, geo_lng = ?, geo_accuracy = ?, geo_accuracy_reason = ? WHERE id = ?')
+      .run(4.4, 25, 10.3157, 123.8854, 'rough', 'Address repeats the city name, no street or barangay', created.lead.id);
+
+    const filtered = (await app.inject({ method: 'GET', url: '/api/leads?maps=rated_no_site&geo=rough' })).json();
+    assert.equal(filtered.leads.length, 1);
+    assert.equal(filtered.leads[0].name, 'Rated No Site Barbers');
+    assert.equal(filtered.leads[0].geo_accuracy, 'rough');
+
+    const none = (await app.inject({ method: 'GET', url: '/api/leads?maps=rated&geo=ok' })).json();
+    assert.equal(none.leads.length, 0);
+
+    const csv = (await app.inject({ method: 'GET', url: '/api/leads/export.csv?maps=rated_no_site' })).text();
+    assert.match(csv, /geo_accuracy/);
+    assert.match(csv, /business_state/);
+    assert.match(csv, /Rated No Site Barbers/);
+  } finally {
+    await app.close();
+  }
+});

@@ -201,6 +201,10 @@ body {
 .badge-exhausted { background: #fef3c7; color: #92400e; }
 .badge-optout { background: #fee2e2; color: #991b1b; }
 .badge-seq { background: #e0f2fe; color: #075985; }
+.badge-geo-rough { background: #fef3c7; color: #92400e; }
+.badge-geo-bad { background: #fee2e2; color: #991b1b; }
+.badge-closed { background: #991b1b; color: #fee2e2; }
+.badge-temp { background: #ffedd5; color: #9a3412; }
 .sep { border: 0; border-top: 1px solid var(--border); margin: 6px 0; }
 .bullet-list { padding-left: 18px; display: grid; gap: 4px; font-size: 13px; color: #334155; }
 .proposal-box { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; white-space: pre-wrap; margin-top: 8px; }
