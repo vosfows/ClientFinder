@@ -32,6 +32,73 @@ function quoteImapString(val) {
   return `"${String(val ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ')}"`;
 }
 
+function decodeQuotedPrintable(str) {
+  const unfolded = String(str || '').replace(/=\r?\n/g, '');
+  const bytes = [];
+  for (let i = 0; i < unfolded.length; i++) {
+    if (unfolded[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(unfolded.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const encoded = Buffer.from(unfolded[i], 'utf8');
+      for (const b of encoded) bytes.push(b);
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function extractPlainTextFromMime(rawBody, topHeaders = '') {
+  const raw = String(rawBody || '');
+  // Check for multipart boundary inside raw body (common in Gmail/Outlook BODY[TEXT])
+  const boundaryMatch = raw.match(/^--([^\r\n]+)\r?\n/);
+  if (boundaryMatch) {
+    const boundary = `--${boundaryMatch[1]}`;
+    const parts = raw.split(boundary);
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed || trimmed === '--') continue;
+      const splitIdx = trimmed.search(/\r?\n\r?\n/);
+      if (splitIdx === -1) continue;
+      const partHeaders = trimmed.slice(0, splitIdx);
+      const partBody = trimmed.slice(splitIdx).replace(/^\r?\n\r?\n/, '').replace(/\r?\n--[\s\S]*$/, '');
+      if (/content-type:\s*text\/plain/i.test(partHeaders)) {
+        if (/content-transfer-encoding:\s*base64/i.test(partHeaders)) {
+          return Buffer.from(partBody.replace(/\s+/g, ''), 'base64').toString('utf8');
+        }
+        if (/content-transfer-encoding:\s*quoted-printable/i.test(partHeaders)) {
+          return decodeQuotedPrintable(partBody);
+        }
+        return partBody;
+      }
+    }
+  }
+  if (/content-transfer-encoding:\s*base64/i.test(topHeaders)) {
+    return Buffer.from(raw.replace(/\s+/g, ''), 'base64').toString('utf8');
+  }
+  if (/content-transfer-encoding:\s*quoted-printable/i.test(topHeaders)) {
+    return decodeQuotedPrintable(raw);
+  }
+  return raw;
+}
+
+export function stripQuotedReply(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    // Standard quote block boundaries across Gmail, Outlook, Apple Mail, Yahoo
+    if (/^On\s+.+wrote:\s*$/i.test(trimmed)) break;
+    if (/^-{2,}\s*Original Message\s*-{2,}/i.test(trimmed)) break;
+    if (/^_{5,}\s*$/.test(trimmed)) break;
+    if (/^From:\s+.+@.+$/i.test(trimmed) && i > 0) break;
+    if (/^P\.S\.\s+(?:If a website upgrade isn't a priority|Kung hindi pa po ito priority)/i.test(trimmed)) break;
+    if (trimmed.startsWith('>')) continue;
+    kept.push(line);
+  }
+  return kept.join('\n').trim();
+}
+
 export function classifyIncomingMessage({ from = '', subject = '', headers = '', bodyText = '' }) {
   if (
     BOUNCE_FROM_RE.test(String(from)) ||
@@ -40,7 +107,9 @@ export function classifyIncomingMessage({ from = '', subject = '', headers = '',
   ) {
     return 'ignore';
   }
-  const combined = `${subject}\n${bodyText}`;
+  const decoded = extractPlainTextFromMime(bodyText, headers);
+  const unquoted = stripQuotedReply(decoded);
+  const combined = `${subject}\n${unquoted}`;
   if (OPT_OUT_PATTERNS.some((re) => re.test(combined))) {
     return 'opt_out';
   }
@@ -194,13 +263,16 @@ function parseFetchResponse(raw) {
     offset = crlf + 2;
   }
   const headers = literals[0] || '';
-  const bodyText = (literals[1] || '').replace(/\s+/g, ' ').trim();
+  const rawBody = literals[1] || '';
+  const decodedBody = extractPlainTextFromMime(rawBody, headers);
+  const unquotedBody = stripQuotedReply(decodedBody);
   return {
     headers,
     from: extractHeaderField(headers, 'From'),
     subject: extractHeaderField(headers, 'Subject'),
     date: extractHeaderField(headers, 'Date'),
-    bodyText,
+    bodyText: rawBody,
+    snippet: unquotedBody.replace(/\s+/g, ' ').trim(),
   };
 }
 
@@ -267,7 +339,7 @@ export async function checkLeadReplies({
       // Inspect latest matching messages from this lead (up to 3 most recent)
       for (const uid of uids.slice(-3).reverse()) {
         const fetchRaw = await session.command(
-          `UID FETCH ${uid} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE AUTO-SUBMITTED)] BODY.PEEK[TEXT]<0.1500>)`
+          `UID FETCH ${uid} (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE AUTO-SUBMITTED X-AUTOREPLY X-AUTORESPOND PRECEDENCE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.4096>)`
         );
         const parsed = parseFetchResponse(fetchRaw);
         const classification = classifyIncomingMessage({
@@ -280,7 +352,7 @@ export async function checkLeadReplies({
         results.set(lead.id, {
           type: classification,
           subject: parsed.subject || '(no subject)',
-          snippet: parsed.bodyText.slice(0, 180),
+          snippet: (parsed.snippet || parsed.bodyText).slice(0, 180),
           date: parsed.date || '',
         });
         break;

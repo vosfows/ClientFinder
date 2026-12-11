@@ -90,13 +90,15 @@ export function createSettingsRepo(db) {
     const smtpHost = String(settings.smtp_host || '').trim();
     const smtpPort = Number(settings.smtp_port || 465);
     const smtpUser = String(settings.smtp_user || '').trim();
-    const smtpPass = String(settings.smtp_pass || '').trim();
+    const rawSmtpPass = String(settings.smtp_pass || '').trim();
+    const smtpPass = /gmail\.com$/i.test(smtpHost) ? rawSmtpPass.replace(/\s+/g, '') : rawSmtpPass;
 
     const imapHost = String(settings.imap_host || '').trim();
     const imapPort = Number(settings.imap_port || 993);
     // Inherit smtp_user/smtp_pass ONLY when imap_host is non-empty
     const imapUser = imapHost ? String(settings.imap_user || '').trim() || smtpUser : '';
-    const imapPass = imapHost ? String(settings.imap_pass || '').trim() || smtpPass : '';
+    const rawImapPass = imapHost ? String(settings.imap_pass || '').trim() || rawSmtpPass : '';
+    const imapPass = /gmail\.com$/i.test(imapHost) ? rawImapPass.replace(/\s+/g, '') : rawImapPass;
 
     // Route From & Reply-To to smtp_user when it is an email address so replies arrive in polled inbox
     const fromEmail = smtpUser.includes('@') ? smtpUser : String(settings.sender_email || '').trim();

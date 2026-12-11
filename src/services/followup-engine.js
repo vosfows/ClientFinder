@@ -5,6 +5,9 @@ import { sendEmail } from '../email/smtp-client.js';
 import { checkLeadReplies } from '../email/imap-client.js';
 import { generateOutreachPitches } from '../outreach/pitch-generator.js';
 
+const activeCycles = new WeakSet();
+const BLOCKED_SEND_STAGES = new Set(['Replied', 'Call Booked', 'Won', 'Lost', 'Skip']);
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -65,8 +68,18 @@ export async function sendDirectLeadEmail({
   if (lead.do_not_contact) {
     throw new Error('Lead has opted out (Do Not Contact) — email sending is blocked');
   }
+  if (BLOCKED_SEND_STAGES.has(lead.stage)) {
+    throw new Error(`Lead is already in ${lead.stage} stage — automated/sequence email sending is stopped`);
+  }
   if (!lead.email) {
     throw new Error('Lead has no email address');
+  }
+  const stepNum = Number(sequenceStep || 0);
+  if (![0, 1, 2].includes(stepNum)) {
+    throw new Error('Sequence step must be 0, 1, or 2');
+  }
+  if (leadsRepo.hasSentSequenceStep(lead.id, stepNum)) {
+    throw new Error(`Email step #${stepNum} was already sent to this lead`);
   }
 
   const today = String(nowIso).slice(0, 10);
@@ -155,6 +168,47 @@ export async function runFollowupCycle({
     dailyCap: mailConfig.dailyEmailCap,
     errors: [],
   };
+
+  if (activeCycles.has(db)) {
+    summary.status = 'busy';
+    summary.errors.push('A follow-up & inbox check cycle is already running.');
+    return summary;
+  }
+  activeCycles.add(db);
+  try {
+    return await executeFollowupCycle({
+      db,
+      settingsRepo,
+      leadsRepo,
+      settings,
+      mailConfig,
+      summary,
+      smtpSendImpl,
+      imapCheckImpl,
+      resolveMxImpl,
+      fetchImpl,
+      nowIso,
+      skipDelay,
+    });
+  } finally {
+    activeCycles.delete(db);
+  }
+}
+
+async function executeFollowupCycle({
+  db,
+  settingsRepo,
+  leadsRepo,
+  settings,
+  mailConfig,
+  summary,
+  smtpSendImpl,
+  imapCheckImpl,
+  resolveMxImpl,
+  fetchImpl,
+  nowIso,
+  skipDelay,
+}) {
 
   if (!mailConfig.smtpConfigured) {
     summary.status = 'smtp_required';

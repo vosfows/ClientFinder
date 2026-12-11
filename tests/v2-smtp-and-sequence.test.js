@@ -142,3 +142,23 @@ test('mockup-generator wires valid booking_url into CTA links without external i
   assert.match(mockup.html, /href="https:\/\/cal\.com\/markkevin\/15min"/);
   assert.doesNotMatch(mockup.html, /<img[^>]+src=["']https?:/i);
 });
+
+test('pitch-generator template does not leak internal coaching directives from ai_analysis.sales_opportunity into email_body (Important #1)', async () => {
+  const lead = {
+    name: 'Luxe Dental',
+    niche: 'dental',
+    city: 'Makati',
+    website_status: 'social_only',
+    audit_findings: [{ code: 'social_only', label: 'Only links to Facebook', safe_for_outreach: true }],
+    ai_analysis: {
+      sales_opportunity: 'Pitch a fast 1-page dental clinic launch site to capture Google searches.',
+      missing_features: ['Online appointment booking'],
+    },
+  };
+  const res = await generateOutreachPitches({
+    lead,
+    sender: { sender_name: 'Mark Kevin', sender_email: 'work.markkevincacho@gmail.com', sender_phone: '09454675801' },
+    language: 'english',
+  });
+  assert.doesNotMatch(res.email_body, /Pitch a fast 1-page/i);
+});

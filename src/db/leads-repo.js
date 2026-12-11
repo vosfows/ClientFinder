@@ -360,17 +360,21 @@ export function createLeadsRepo(db) {
 
     let contactedAt = existing.contacted_at;
     let nextFollowupAt = existing.next_followup_at;
+    let emailSeqEnabled = existing.email_sequence_enabled ? 1 : 0;
 
     if (stage === 'Contacted') {
       if (!contactedAt) contactedAt = nowIso;
       if (!nextFollowupAt) nextFollowupAt = addDaysIso(nowIso, 3);
-    } else if (stage !== 'New') {
-      nextFollowupAt = null;
+    } else {
+      emailSeqEnabled = 0;
+      if (stage !== 'New') {
+        nextFollowupAt = null;
+      }
     }
 
     db.prepare(
-      'UPDATE leads SET stage = ?, contacted_at = ?, next_followup_at = ?, updated_at = ? WHERE id = ?'
-    ).run(stage, contactedAt, nextFollowupAt, nowIso, existing.id);
+      'UPDATE leads SET stage = ?, contacted_at = ?, next_followup_at = ?, email_sequence_enabled = ?, updated_at = ? WHERE id = ?'
+    ).run(stage, contactedAt, nextFollowupAt, emailSeqEnabled, nowIso, existing.id);
 
     const summary = note ? `Stage -> ${stage}: ${note}` : `Stage -> ${stage}`;
     addActivity(existing.id, 'stage_change', summary, nowIso);
@@ -599,15 +603,17 @@ export function createLeadsRepo(db) {
         } else {
           const nextCount = Math.max(Number(existing.followup_count || 0) + 1, Number(sequenceStep));
           const nextFollowup = nextCount === 1 ? addDaysIso(nowIso, 4) : null;
+          const seqStillActive = nextCount < 2 ? 1 : 0;
           db.prepare(`
             UPDATE leads
             SET followup_count = ?,
                 last_emailed_at = ?,
                 email_message_id = COALESCE(?, email_message_id),
+                email_sequence_enabled = ?,
                 next_followup_at = ?,
                 updated_at = ?
             WHERE id = ?
-          `).run(nextCount, nowIso, messageId, nextFollowup, nowIso, existing.id);
+          `).run(nextCount, nowIso, messageId, seqStillActive, nextFollowup, nowIso, existing.id);
           addActivity(existing.id, 'email_followup_sent', `Sent automated follow-up #${sequenceStep} to ${toEmail}`, nowIso);
         }
       }

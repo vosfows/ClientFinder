@@ -280,13 +280,22 @@ function renderLeadDrawer(lead) {
     ? new Date(new Date(lead.consultation_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
     : '';
 
+  const canDirectEmail = Boolean(
+    lead.email &&
+      !lead.do_not_contact &&
+      (lead.stage === 'New' || (lead.stage === 'Contacted' && Number(lead.followup_count || 0) < 2))
+  );
+  const seqActive = Boolean(
+    lead.stage === 'Contacted' && lead.email_sequence_enabled && !lead.do_not_contact && Number(lead.followup_count || 0) < 2
+  );
+
   document.getElementById('drawerBody').innerHTML = `
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
       <span class="badge badge-${esc(lead.tier)}">${esc(lead.tier)} · Score ${esc(lead.score)}/100</span>
       <select id="drawerStageSelect">
         ${stages.map((s) => `<option value="${s}" ${lead.stage === s ? 'selected' : ''}>${s}</option>`).join('')}
       </select>
-      ${lead.email_sequence_enabled && !lead.do_not_contact ? '<span class="badge badge-seq">Auto Follow-Up Active</span>' : ''}
+      ${seqActive ? '<span class="badge badge-seq">Auto Follow-Up Active</span>' : ''}
       ${lead.do_not_contact ? '<span class="badge badge-optout">Opted Out / Do Not Contact</span>' : ''}
       <button class="btn btn-secondary btn-sm" id="btnReauditLead">Re-Audit Site</button>
       ${webHref ? `<a class="btn btn-secondary btn-sm" href="${esc(webHref)}" target="_blank" rel="noopener">Visit Site</a>` : ''}
@@ -322,7 +331,7 @@ function renderLeadDrawer(lead) {
       <h3>One-Click Outreach &amp; Direct Email Send</h3>
       <div class="lead-actions" style="margin-bottom:12px;">
         ${
-          lead.email && !lead.do_not_contact
+          canDirectEmail
             ? `<button class="btn btn-primary btn-sm" id="btnSendDirectEmail">${lead.email_sequence_enabled ? 'Send Next Follow-Up Now' : 'Send Email &amp; Start Follow-Ups'}</button>`
             : ''
         }

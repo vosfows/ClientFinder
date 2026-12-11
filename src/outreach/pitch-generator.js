@@ -130,14 +130,19 @@ function buildTemplatePitches(lead, effectiveSender, language) {
         : `Love your ${Number(lead.rating).toFixed(1)}★ rating (${lead.review_count} reviews) — `
       : '';
   const senderName = effectiveSender.sender_name || 'Mark Kevin';
-  const aiAngle = lead.ai_analysis?.sales_opportunity ? ` (${lead.ai_analysis.sales_opportunity})` : '';
+  const topMissingFeature = lead.ai_analysis?.missing_features?.[0];
+  const featureAngle = topMissingFeature
+    ? language === 'taglish'
+      ? ` Malaking tulong din po ang pagdaragdag ng ${topMissingFeature.toLowerCase()}.`
+      : ` Adding ${topMissingFeature.toLowerCase()} could also make a big difference.`
+    : '';
   const { followup_1_body, followup_2_body } = buildFollowupTemplates(lead, effectiveSender, language);
 
   if (language === 'taglish') {
     const dm = `Hi ${name} team! ${ratingBit}Ako po si ${senderName}, local web developer. ${hook.charAt(0).toUpperCase() + hook.slice(1)}. Pwede po ba akong mag-send ng free 1-page sample mockup kung paano siya magmumukha sa phone? No pressure po!`;
     const whatsapp = `Hi ${name} team! Ako po si ${senderName}, web developer dito sa PH.\n\n${ratingBit}${hook.charAt(0).toUpperCase() + hook.slice(1)}.\n\nNag-sketch po ako ng mabilis na modern website concept para sa ${name} (${preset.ctaLabel}). Okay lang po ba if i-send ko rito yung preview screenshot?`;
     const email_subject = `Quick website preview idea for ${name}`;
-    const rawBody = `Hi ${name} team,\n\nI hope your week is going well${cityBit}! ${ratingBit}Ako po si ${senderName}, at gumagawa ako ng mobile-friendly websites para sa mga ${preset.label.toLowerCase()} dito sa Pilipinas.\n\nHabang nagche-check ako online, ${hook}.${aiAngle} Malaking tulong po ang malinis na website para mas madaling makahanap sa Google ang mga bagong customers at makapag-${preset.ctaLabel.toLowerCase()} agad.\n\nPwede po ba akong mag-send ng libreng 1-page preview concept para sa ${name}? Reply lang po kayo rito o sa WhatsApp/FB if okay lang i-share.\n\nSalamat po,`;
+    const rawBody = `Hi ${name} team,\n\nI hope your week is going well${cityBit}! ${ratingBit}Ako po si ${senderName}, at gumagawa ako ng mobile-friendly websites para sa mga ${preset.label.toLowerCase()} dito sa Pilipinas.\n\nHabang nagche-check ako online, ${hook}.${featureAngle} Malaking tulong po ang malinis na website para mas madaling makahanap sa Google ang mga bagong customers at makapag-${preset.ctaLabel.toLowerCase()} agad.\n\nPwede po ba akong mag-send ng libreng 1-page preview concept para sa ${name}? Reply lang po kayo rito o sa WhatsApp/FB if okay lang i-share.\n\nSalamat po,`;
     return {
       language: 'taglish',
       source: 'template',
@@ -153,7 +158,7 @@ function buildTemplatePitches(lead, effectiveSender, language) {
   const dm = `Hi ${name} team! ${ratingBit}I'm ${senderName}, a local web developer — I ${hook}. Would it be okay if I send over a quick free 1-page preview screenshot of how a modern site could look for you?`;
   const whatsapp = `Hi ${name} team! I'm ${senderName}, a web developer here in the Philippines.\n\n${ratingBit}I ${hook}.\n\nI'd love to send you a quick free 1-page website concept tailored for ${name} (${preset.ctaLabel}) — no strings attached. Mind if I share the screenshot here?`;
   const email_subject = `Quick website concept for ${name}`;
-  const rawBody = `Hi ${name} team,\n\n${ratingBit}I'm ${senderName}, a web developer building modern, mobile-ready websites for ${preset.label.toLowerCase()} businesses${cityBit}.\n\nWhile looking up ${name}, I ${hook}.${aiAngle} A fast, clean site tailored for mobile visitors makes it much easier for local customers searching on Google to check your services and ${preset.ctaLabel.toLowerCase()}.\n\nWould you mind if I send over a free 1-page visual concept mockup tailored to ${name}? No obligation at all — just reply here or message me directly on WhatsApp or Facebook.\n\nBest regards,`;
+  const rawBody = `Hi ${name} team,\n\n${ratingBit}I'm ${senderName}, a web developer building modern, mobile-ready websites for ${preset.label.toLowerCase()} businesses${cityBit}.\n\nWhile looking up ${name}, I ${hook}.${featureAngle} A fast, clean site tailored for mobile visitors makes it much easier for local customers searching on Google to check your services and ${preset.ctaLabel.toLowerCase()}.\n\nWould you mind if I send over a free 1-page visual concept mockup tailored to ${name}? No obligation at all — just reply here or message me directly on WhatsApp or Facebook.\n\nBest regards,`;
 
   return {
     language: 'english',

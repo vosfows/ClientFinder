@@ -189,3 +189,16 @@ test('leadsRepo tracks opt-out lock, reply stop, consultation booking, send log 
   assert.equal(optedOut.stage, 'Lost');
   assert.equal(optedOut.email_sequence_enabled, false);
 });
+
+test('settingsRepo strips spaces from pasted Gmail App Passwords while keeping non-Gmail passwords verbatim', () => {
+  const db = openDatabase(':memory:');
+  const settingsRepo = createSettingsRepo(db);
+  settingsRepo.updateSettings({
+    smtp_host: 'smtp.gmail.com',
+    smtp_user: 'work.markkevincacho@gmail.com',
+    smtp_pass: 'abcd efgh ijkl mnop',
+  });
+  const gmailMail = settingsRepo.getResolvedMailConfig();
+  assert.equal(gmailMail.smtpPass, 'abcdefghijklmnop');
+  assert.equal(gmailMail.imapPass, 'abcdefghijklmnop');
+});

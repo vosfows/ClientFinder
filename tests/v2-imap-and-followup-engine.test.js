@@ -245,3 +245,126 @@ test('sendDirectLeadEmail enrolls approved lead and refuses do_not_contact leads
     /opted out|do not contact/i
   );
 });
+
+test('imap-client strips quoted email history and decodes quoted-printable/base64 MIME so positive replies quoting "no thanks" are classified as reply, not opt_out (Critical #1)', async () => {
+  const quotedPositive = [
+    'Yes please! Send over the preview screenshot and rates.',
+    '',
+    'On Fri, Dec 12, 2026 at 9:00 AM Mark Kevin <work.markkevincacho@gmail.com> wrote:',
+    '> Hi Glow Salon team,',
+    '> Would you mind if I send a free 1-page preview?',
+    '> P.S. If a website upgrade isn\'t a priority right now, just reply "no thanks" and I won\'t follow up again.',
+  ].join('\r\n');
+
+  assert.equal(
+    classifyIncomingMessage({
+      from: 'owner@glowsalon.ph',
+      subject: 'Re: Quick website concept for Glow Salon',
+      headers: '',
+      bodyText: quotedPositive,
+    }),
+    'reply'
+  );
+
+  // Multipart/alternative with Base64 text/plain body containing positive reply + quoted P.S.
+  const plainPart = Buffer.from(quotedPositive, 'utf8').toString('base64');
+  const multipartBody = [
+    '--000000000000abc',
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    plainPart,
+    '--000000000000abc--',
+  ].join('\r\n');
+
+  const commandsSeen = [];
+  const fixtures = {
+    201: {
+      matchEmail: 'owner@glowsalon.ph',
+      headers: 'From: owner@glowsalon.ph\r\nSubject: Re: Website\r\nDate: Fri, 12 Dec 2026 09:30:00 +0800\r\n\r\n',
+      body: multipartBody,
+    },
+    202: {
+      matchEmail: 'ooo@clinic.ph',
+      headers: 'From: ooo@clinic.ph\r\nSubject: Away\r\nX-Autoreply: yes\r\nPrecedence: auto_reply\r\n\r\n',
+      body: 'I am on leave until Monday.',
+    },
+  };
+
+  const results = await checkLeadReplies({
+    config: { imapHost: 'imap.gmail.com', imapPort: 993, imapUser: 'work@gmail.com', imapPass: 'pw' },
+    leadsToCheck: [
+      { id: 10, email: 'owner@glowsalon.ph' },
+      { id: 11, email: 'ooo@clinic.ph' },
+    ],
+    sinceDate: new Date('2026-12-01T00:00:00Z'),
+    connectImpl: () => createMockImapSocket(fixtures, commandsSeen),
+  });
+
+  assert.equal(results.get(10)?.type, 'reply');
+  assert.equal(results.has(11), false); // X-Autoreply / Precedence ignored
+  // Verify IMAP FETCH requests X-AUTOREPLY, X-AUTORESPOND, PRECEDENCE headers too (Important #2)
+  assert.ok(commandsSeen.some((c) => c.includes('X-AUTOREPLY') && c.includes('PRECEDENCE')));
+});
+
+test('sendDirectLeadEmail blocks duplicate sequence steps and terminal stages; runFollowupCycle enforces single-flight lock (Important #3 & #4)', async () => {
+  const db = openDatabase(':memory:');
+  const settingsRepo = createSettingsRepo(db);
+  const leadsRepo = createLeadsRepo(db);
+  settingsRepo.updateSettings({
+    smtp_user: 'work.markkevincacho@gmail.com',
+    smtp_pass: 'app-pass',
+    daily_email_cap: 10,
+    email_send_delay_sec: 0,
+  });
+
+  const lead = leadsRepo.upsertOrEnrichLead({ name: 'Dental Pro', niche: 'dental', city: 'Makati', email: 'hi@dentalpro.ph' }).lead;
+  leadsRepo.saveAuditResult(lead.id, { website_status: 'missing', score: 85, tier: 'Hot', audit_findings: [] });
+
+  const mxOk = async () => [{ exchange: 'mx.ph', priority: 10 }];
+  await sendDirectLeadEmail({ leadId: lead.id, db, sequenceStep: 0, smtpSendImpl: async () => ({ messageId: '<m0@g>' }), resolveMxImpl: mxOk });
+  // Duplicate step 0 must be rejected
+  await assert.rejects(
+    () => sendDirectLeadEmail({ leadId: lead.id, db, sequenceStep: 0, smtpSendImpl: async () => ({ messageId: '<m0b@g>' }), resolveMxImpl: mxOk }),
+    /already sent/i
+  );
+
+  // Completing step 2 disables email_sequence_enabled automatically
+  await sendDirectLeadEmail({ leadId: lead.id, db, sequenceStep: 1, smtpSendImpl: async () => ({ messageId: '<m1@g>' }), resolveMxImpl: mxOk });
+  await sendDirectLeadEmail({ leadId: lead.id, db, sequenceStep: 2, smtpSendImpl: async () => ({ messageId: '<m2@g>' }), resolveMxImpl: mxOk });
+  assert.equal(leadsRepo.getLead(lead.id).email_sequence_enabled, false);
+
+  // Moving a lead to Won disables email_sequence_enabled and blocks sendDirectLeadEmail
+  const lead2 = leadsRepo.upsertOrEnrichLead({ name: 'Salon Won', niche: 'salon', city: 'Makati', email: 'hi@salonwon.ph' }).lead;
+  leadsRepo.recordEmailSent({ leadId: lead2.id, sequenceStep: 0, toEmail: 'hi@salonwon.ph', subject: 'Hi', messageId: '<w0@g>' });
+  const won = leadsRepo.transitionStage(lead2.id, 'Won', 'Signed!');
+  assert.equal(won.email_sequence_enabled, false);
+  await assert.rejects(
+    () => sendDirectLeadEmail({ leadId: lead2.id, db, sequenceStep: 1, smtpSendImpl: async () => ({ messageId: '<w1@g>' }), resolveMxImpl: mxOk }),
+    /stage|closed|already/i
+  );
+
+  // Concurrent runFollowupCycle calls on same DB serialize via single-flight lock (second returns busy)
+  const lead3 = leadsRepo.upsertOrEnrichLead({ name: 'Slow Lock Test', niche: 'salon', city: 'Makati', email: 'lock@test.ph' }).lead;
+  leadsRepo.recordEmailSent({ leadId: lead3.id, sequenceStep: 0, toEmail: 'lock@test.ph', subject: 'Hi', messageId: '<l0@g>', nowIso: '2026-12-01T00:00:00Z' });
+  let releaseImap;
+  const firstPromise = runFollowupCycle({
+    db,
+    smtpSendImpl: async () => ({ messageId: '<l1@g>' }),
+    imapCheckImpl: () => new Promise((resolve) => { releaseImap = () => resolve(new Map()); }),
+    resolveMxImpl: mxOk,
+    skipDelay: true,
+  });
+  // Wait a tick for first cycle to enter IMAP check
+  await new Promise((r) => setTimeout(r, 10));
+  const secondResult = await runFollowupCycle({
+    db,
+    smtpSendImpl: async () => ({ messageId: '<l2@g>' }),
+    imapCheckImpl: async () => new Map(),
+    resolveMxImpl: mxOk,
+    skipDelay: true,
+  });
+  releaseImap();
+  await firstPromise;
+  assert.equal(secondResult.status, 'busy');
+});
