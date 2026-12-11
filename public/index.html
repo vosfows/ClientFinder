@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PH Client Finder — Local Web Dev Lead Engine</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">PH</div>
+        <div>
+          <div class="brand-title">PH Client Finder</div>
+          <div class="brand-sub">Local SMB Lead Engine</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="mainNav">
+        <button class="nav-item active" data-view="queue">Today's Queue</button>
+        <button class="nav-item" data-view="leads">All Leads</button>
+        <button class="nav-item" data-view="campaigns">Campaigns</button>
+        <button class="nav-item" data-view="import">Add / Import</button>
+        <button class="nav-item" data-view="settings">Settings &amp; Quotas</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="quota-mini" id="sidebarQuota"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- View 1: Today's Queue -->
+      <section class="view active" id="view-queue">
+        <div class="view-header">
+          <div>
+            <h1>Today's Action Queue</h1>
+            <p class="muted">Focus on due follow-ups first, then send personalized pitches to fresh Hot leads.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary" id="btnQuickManualCheck" style="display:none;"></button>
+            <button class="btn btn-primary" id="btnGoCampaigns">+ New Campaign</button>
+          </div>
+        </div>
+
+        <div class="metrics-grid" id="queueMetrics"></div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Follow-Ups Due Today</h2>
+            <span class="muted small">Day-3 &amp; Day-7 bumps where most deals close</span>
+          </div>
+          <div id="followupsDueList" class="card-list"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Fresh Hot Leads</h2>
+            <span class="muted small">Sorted by buying-signal score</span>
+          </div>
+          <div id="freshHotList" class="card-list"></div>
+        </div>
+      </section>
+
+      <!-- View 2: All Leads -->
+      <section class="view" id="view-leads">
+        <div class="view-header">
+          <div>
+            <h1>All Leads</h1>
+            <p class="muted">Filter, inspect audits, generate outreach or preview mockups, and track CRM stages.</p>
+          </div>
+          <div class="header-actions">
+            <a class="btn btn-secondary" id="btnExportCsv" href="/api/leads/export.csv">Export CSV</a>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <input type="search" id="filterSearch" placeholder="Search business, city, or website..." />
+          <select id="filterStage">
+            <option value="all">All Stages</option>
+            <option value="New">New</option>
+            <option value="Contacted">Contacted</option>
+            <option value="Replied">Replied</option>
+            <option value="Call Booked">Call Booked</option>
+            <option value="Won">Won</option>
+            <option value="Lost">Lost</option>
+            <option value="Skip">Skip</option>
+          </select>
+          <select id="filterTier">
+            <option value="all">All Tiers</option>
+            <option value="Hot">Hot</option>
+            <option value="Warm">Warm</option>
+            <option value="Skip">Skip</option>
+          </select>
+          <select id="filterNiche">
+            <option value="all">All Niches</option>
+          </select>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="filterManualCheck" />
+            <span>Needs Manual Check</span>
+          </label>
+        </div>
+
+        <div class="panel table-wrap">
+          <table class="leads-table">
+            <thead>
+              <tr>
+                <th>Business</th>
+                <th>Score</th>
+                <th>Website Audit</th>
+                <th>Contacts</th>
+                <th>Stage</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="leadsTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- View 3: Campaigns -->
+      <section class="view" id="view-campaigns">
+        <div class="view-header">
+          <div>
+            <h1>Discovery Campaigns</h1>
+            <p class="muted">Rotate through PH cities &amp; niches with automatic dedupe and monthly API caps.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <h2>Create Campaign</h2>
+            <form id="campaignForm" class="stack-form">
+              <label>
+                <span>Campaign Name</span>
+                <input name="name" required placeholder="e.g., Metro Manila Salons" />
+              </label>
+              <label>
+                <span>Target Niche</span>
+                <select name="niche" id="campaignNicheSelect"></select>
+              </label>
+              <label>
+                <span>PH Cities / Areas (comma or newline separated)</span>
+                <textarea name="locations" rows="3" required placeholder="Makati&#10;BGC Taguig&#10;Quezon City&#10;Ortigas Pasig"></textarea>
+              </label>
+              <div class="form-row">
+                <label>
+                  <span>Discovery Provider</span>
+                  <select name="provider">
+                    <option value="auto">Auto (Serper → Places → OSM)</option>
+                    <option value="serper">Serper.dev (Google Maps)</option>
+                    <option value="google_places">Google Places API (New)</option>
+                    <option value="openstreetmap">OpenStreetMap (Zero Key)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Max Leads / Run</span>
+                  <input type="number" name="max_results_per_run" value="20" min="1" max="100" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Min Rating</span>
+                  <input type="number" name="min_rating" value="0" min="0" max="5" step="0.1" />
+                </label>
+                <label>
+                  <span>Min Reviews</span>
+                  <input type="number" name="min_reviews" value="0" min="0" />
+                </label>
+                <label>
+                  <span>Max API Calls / Run</span>
+                  <input type="number" name="max_api_calls_per_run" value="3" min="1" max="10" />
+                </label>
+              </div>
+              <label class="checkbox-inline">
+                <input type="checkbox" name="schedule_enabled" checked />
+                <span>Include in scheduled weekday CLI runs (<code>run-all-scheduled</code>)</span>
+              </label>
+              <button type="submit" class="btn btn-primary">Create Campaign</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h2>Saved Campaigns</h2>
+            <div id="campaignsList" class="card-list"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Recent Campaign Runs</h2>
+          <div class="table-wrap">
+            <table class="leads-table">
+              <thead>
+                <tr>
+                  <th>Campaign</th>
+                  <th>Provider</th>
+                  <th>Status</th>
+                  <th>Added</th>
+                  <th>Enriched</th>
+                  <th>Skipped</th>
+                  <th>Hot</th>
+                  <th>API Calls</th>
+                  <th>Finished</th>
+                </tr>
+              </thead>
+              <tbody id="runsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 4: Manual Add / CSV Import -->
+      <section class="view" id="view-import">
+        <div class="view-header">
+          <div>
+            <h1>Add Lead or Import CSV</h1>
+            <p class="muted">Spotted a PH business on Facebook or Google Maps? Add it here to audit, pitch, and track.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <h2>Add Single Business</h2>
+            <form id="manualLeadForm" class="stack-form">
+              <label>
+                <span>Business Name *</span>
+                <input name="name" required placeholder="e.g., Bloom Hair Studio" />
+              </label>
+              <div class="form-row">
+                <label>
+                  <span>Niche</span>
+                  <select name="niche" id="manualNicheSelect"></select>
+                </label>
+                <label>
+                  <span>City / Area</span>
+                  <input name="city" placeholder="e.g., Makati" />
+                </label>
+              </div>
+              <label>
+                <span>Address</span>
+                <input name="address" placeholder="Street / Barangay / Mall" />
+              </label>
+              <div class="form-row">
+                <label>
+                  <span>Phone / Mobile</span>
+                  <input name="phone_raw" placeholder="0917 123 4567" />
+                </label>
+                <label>
+                  <span>Email</span>
+                  <input name="email" type="email" placeholder="hello@business.ph" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Website URL (or FB page)</span>
+                  <input name="website_url" placeholder="https://..." />
+                </label>
+                <label>
+                  <span>Facebook Page URL</span>
+                  <input name="facebook_url" placeholder="https://facebook.com/..." />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Google Rating</span>
+                  <input name="rating" type="number" min="0" max="5" step="0.1" placeholder="4.8" />
+                </label>
+                <label>
+                  <span>Review Count</span>
+                  <input name="review_count" type="number" min="0" placeholder="65" />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary">Add &amp; Audit Lead</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h2>Bulk CSV Import</h2>
+            <form id="csvImportForm" class="stack-form">
+              <label>
+                <span>Upload .csv file (optional)</span>
+                <input type="file" id="csvFileInput" accept=".csv,text/csv" />
+              </label>
+              <div class="form-row">
+                <label>
+                  <span>Default Niche</span>
+                  <select name="default_niche" id="csvNicheSelect"></select>
+                </label>
+                <label>
+                  <span>Default City</span>
+                  <input name="default_city" placeholder="e.g., Quezon City" />
+                </label>
+              </div>
+              <label>
+                <span>Paste CSV (headers: name,niche,city,phone,website,email,facebook,rating,reviews)</span>
+                <textarea name="csv" id="csvTextInput" rows="8" placeholder="name,niche,city,phone,website,rating,reviews&#10;&quot;Glow Hair Studio&quot;,salon,Makati,09171234567,https://facebook.com/glowhair,4.8,65"></textarea>
+              </label>
+              <button type="submit" class="btn btn-primary">Import &amp; Audit Rows</button>
+              <div id="csvImportResult" class="muted small"></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 5: Settings & Quotas -->
+      <section class="view" id="view-settings">
+        <div class="view-header">
+          <div>
+            <h1>Settings &amp; API Quotas</h1>
+            <p class="muted">Pre-filled with your PH contact details. API keys are optional — OpenStreetMap &amp; local templates work on Day 1.</p>
+          </div>
+        </div>
+
+        <form id="settingsForm" class="two-col">
+          <div class="panel stack-form">
+            <h2>Sender Profile</h2>
+            <label>
+              <span>Your Display Name</span>
+              <input name="sender_name" />
+            </label>
+            <label>
+              <span>Brand / Studio Name (optional)</span>
+              <input name="sender_brand" placeholder="e.g., MK Web Studio" />
+            </label>
+            <label>
+              <span>Email</span>
+              <input name="sender_email" type="email" />
+            </label>
+            <label>
+              <span>Phone &amp; WhatsApp</span>
+              <input name="sender_phone" />
+            </label>
+            <label>
+              <span>Facebook Profile / Page</span>
+              <input name="sender_facebook" />
+            </label>
+            <label>
+              <span>Portfolio URL (optional)</span>
+              <input name="sender_portfolio" placeholder="https://..." />
+            </label>
+            <label>
+              <span>Default Pitch Language</span>
+              <select name="default_language">
+                <option value="english">Natural PH Business English</option>
+                <option value="taglish">Polite Taglish</option>
+              </select>
+            </label>
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+          </div>
+
+          <div class="panel stack-form">
+            <h2>API Keys &amp; Monthly Safety Caps</h2>
+            <div id="quotaBars" class="quota-bars"></div>
+
+            <label>
+              <span class="label-row">Serper.dev API Key <em id="badgeSerper" class="key-badge"></em></span>
+              <input name="serper_api_key" type="password" placeholder="2,500 free Google Maps searches (no card required)" autocomplete="off" />
+              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_serper_api_key" /> Clear saved key</label></small>
+            </label>
+
+            <label>
+              <span class="label-row">Google Places API Key <em id="badgePlaces" class="key-badge"></em></span>
+              <input name="google_places_api_key" type="password" placeholder="Optional (~1,000 free Enterprise calls/mo, card required)" autocomplete="off" />
+              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_google_places_api_key" /> Clear saved key</label></small>
+            </label>
+
+            <div class="form-row">
+              <label>
+                <span>Serper Monthly Hard Cap</span>
+                <input name="quota_serper" type="number" min="0" />
+              </label>
+              <label>
+                <span>Google Places Monthly Cap</span>
+                <input name="quota_google_places" type="number" min="0" />
+              </label>
+            </div>
+
+            <label>
+              <span class="label-row">Gemini API Key (Google AI Studio) <em id="badgeGemini" class="key-badge"></em></span>
+              <input name="gemini_api_key" type="password" placeholder="Free tier, no card — powers custom pitches &amp; mockups" autocomplete="off" />
+              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_gemini_api_key" /> Clear saved key</label></small>
+            </label>
+
+            <label>
+              <span>Gemini Model ID</span>
+              <input name="gemini_model" placeholder="gemini-2.5-flash" />
+            </label>
+
+            <label>
+              <span class="label-row">OpenAI-Compatible API Key (optional) <em id="badgeOpenai" class="key-badge"></em></span>
+              <input name="openai_api_key" type="password" placeholder="Optional fallback if not using Gemini" autocomplete="off" />
+              <small class="muted">Leave blank to keep existing key. <label class="inline-clear"><input type="checkbox" name="clear_openai_api_key" /> Clear saved key</label></small>
+            </label>
+
+            <div class="form-row">
+              <label>
+                <span>OpenAI-Compatible Base URL</span>
+                <input name="openai_base_url" />
+              </label>
+              <label>
+                <span>OpenAI-Compatible Model</span>
+                <input name="openai_model" />
+              </label>
+            </div>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lead Detail Slide-over Drawer -->
+  <div class="drawer-backdrop" id="leadDrawerBackdrop">
+    <aside class="drawer" id="leadDrawer">
+      <div class="drawer-header">
+        <div>
+          <h2 id="drawerTitle">Lead</h2>
+          <div id="drawerSub" class="muted small"></div>
+        </div>
+        <button class="icon-btn" id="btnCloseDrawer" aria-label="Close">&times;</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </aside>
+  </div>
+
+  <!-- Preview Mockup Modal -->
+  <div class="modal-backdrop" id="mockupModalBackdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="mockupModalTitle">1-Page Website Concept Preview</h2>
+          <div class="muted small">Ready for Messenger, WhatsApp, or Email — export as a crisp 2x PNG screenshot or standalone HTML.</div>
+        </div>
+        <button class="icon-btn" id="btnCloseMockup" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-toolbar">
+        <div class="segmented">
+          <button class="seg-btn active" id="btnViewportMobile" data-width="390">Mobile (390px)</button>
+          <button class="seg-btn" id="btnViewportDesktop" data-width="1200">Desktop (1200px)</button>
+        </div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="chkShowBanner" checked />
+          <span>Show "Prepared by Mark Kevin" banner</span>
+        </label>
+        <div class="toolbar-spacer"></div>
+        <button class="btn btn-primary" id="btnExportPng">Export PNG Screenshot</button>
+        <button class="btn btn-secondary" id="btnDownloadHtml">Download HTML</button>
+        <button class="btn btn-secondary" id="btnOpenTab">Open Full Tab</button>
+      </div>
+      <div class="modal-preview-stage" id="mockupStage">
+        <div class="preview-frame-shell mobile" id="previewFrameShell">
+          <iframe id="mockupIframe" title="Website concept preview"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

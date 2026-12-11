@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppServer } from '../src/server/server.js';
+import { buildForeignObjectSvg } from '../public/mockup-exporter.js';
 
 test('API supports manual lead creation, outreach drafting, mockup generation, stage transition, and CSV export', async () => {
   const mockAudit = async () => ({ websiteStatus: 'missing', extractedContacts: {} });
@@ -99,4 +100,28 @@ test('API supports CSV import, campaign CRUD/run, and preserves API keys when se
   } finally {
     await app.close();
   }
+});
+
+test('server serves dashboard index.html and blocks path traversal', async () => {
+  const app = createAppServer({ dbPath: ':memory:' });
+  try {
+    const res = await app.inject({ method: 'GET', url: '/' });
+    assert.equal(res.status, 200);
+    assert.match(res.text(), /PH Client Finder/);
+
+    const trav = await app.inject({ method: 'GET', url: '/..%2Fpackage.json' });
+    assert.notEqual(trav.status, 200);
+  } finally {
+    await app.close();
+  }
+});
+
+test('buildForeignObjectSvg produces valid XHTML-wrapped SVG preserving UTF-8 and escaped entities (Review Focus #4)', () => {
+  const svg = buildForeignObjectSvg('<div xmlns="http://www.w3.org/1999/xhtml">J&amp;J Café Niño ₱499</div>', {
+    width: 390,
+    height: 844,
+  });
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="390" height="844">/);
+  assert.match(svg, /<foreignObject x="0" y="0" width="390" height="844">/);
+  assert.match(svg, /J&amp;J Café Niño ₱499/);
 });
