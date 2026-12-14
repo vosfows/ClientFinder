@@ -1320,6 +1320,58 @@ function bindEvents() {
 
   document.getElementById('btnThemeToggle').onclick = () => toggleTheme();
 
+  document.getElementById('btnSyncApp')?.addEventListener(
+    'click',
+    runSafe(async (e) => {
+      const btn = e.currentTarget;
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.classList.add('syncing');
+      btn.innerHTML = `${icon('refresh')}<span>Syncing...</span>`;
+      toast('Syncing latest app updates...', 5000);
+      try {
+        let oldBootId = null;
+        let restarting = false;
+        try {
+          const res = await fetch('/api/restart', { method: 'POST' });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            restarting = Boolean(data.restarting);
+            oldBootId = data.bootId || null;
+          }
+        } catch {
+          // Server may have closed quickly or be an older instance; fall through to health check/reload
+          restarting = true;
+        }
+
+        if (restarting) {
+          await new Promise((r) => setTimeout(r, 250));
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            try {
+              const hRes = await fetch(`/api/health?_t=${Date.now()}`, { cache: 'no-store' });
+              if (hRes.ok) {
+                const h = await hRes.json().catch(() => null);
+                if (h?.ok && (!oldBootId || h.bootId !== oldBootId)) {
+                  break;
+                }
+              }
+            } catch {
+              // Still restarting
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+        window.location.reload();
+      } catch (err) {
+        btn.disabled = false;
+        btn.classList.remove('syncing');
+        btn.innerHTML = origHtml;
+        throw err;
+      }
+    })
+  );
+
   document.getElementById('topbarQuotaPill').onclick = () => {
     switchSettingsTab('keys');
     switchView('settings');

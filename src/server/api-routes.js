@@ -51,7 +51,16 @@ function isLocalHostHeader(hostHeader) {
 
 export function registerApiRoutes(
   router,
-  { db, fetchImpl = globalThis.fetch, auditImpl = auditWebsite, pagespeedImpl = runPageSpeedAudit, onShutdown = null, mailDeps = {} }
+  {
+    db,
+    fetchImpl = globalThis.fetch,
+    auditImpl = auditWebsite,
+    pagespeedImpl = runPageSpeedAudit,
+    onShutdown = null,
+    onRestart = null,
+    bootId = `${process.pid}-${Date.now()}`,
+    mailDeps = {},
+  }
 ) {
   const settingsRepo = createSettingsRepo(db);
   const campaignsRepo = createCampaignsRepo(db);
@@ -86,7 +95,7 @@ export function registerApiRoutes(
   }
 
   router.get('/api/health', ({ res }) => {
-    sendJson(res, 200, { ok: true, app: 'ph-client-finder', appVersion: APP_VERSION, stages: VALID_STAGES });
+    sendJson(res, 200, { ok: true, app: 'ph-client-finder', appVersion: APP_VERSION, bootId, stages: VALID_STAGES });
   });
 
   router.post('/api/shutdown', ({ req, res }) => {
@@ -96,6 +105,16 @@ export function registerApiRoutes(
     sendJson(res, 200, { ok: true, shuttingDown: Boolean(onShutdown) });
     if (typeof onShutdown === 'function') {
       onShutdown();
+    }
+  });
+
+  router.post('/api/restart', ({ req, res }) => {
+    if (!isLocalHostHeader(req.headers?.host)) {
+      return sendJson(res, 403, { error: 'Forbidden host' });
+    }
+    sendJson(res, 200, { ok: true, restarting: Boolean(onRestart), bootId });
+    if (typeof onRestart === 'function') {
+      onRestart();
     }
   });
 

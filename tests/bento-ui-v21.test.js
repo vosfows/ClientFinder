@@ -181,3 +181,18 @@ test('styles.css disables accidental double-click text selection on UI chrome wh
   assert.match(bodyMatch[1], /user-select\s*:\s*none/, 'body must set user-select: none');
   assert.match(css, /input,\s*textarea[\s\S]{0,60}\{[^}]*user-select\s*:\s*text/, 'inputs and textareas must remain selectable');
 });
+
+test('topbar exposes Sync/Refresh button wired to POST /api/restart, /api/health bootId polling, and reload', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+
+  assert.ok(html.includes('id="btnSyncApp"'), 'index.html must include #btnSyncApp');
+  const syncIdx = js.indexOf("getElementById('btnSyncApp')");
+  const nextIdx = js.indexOf("getElementById('topbarQuotaPill')", syncIdx);
+  assert.ok(syncIdx > 0 && nextIdx > syncIdx, 'app.js must bind #btnSyncApp');
+  const syncBlock = js.slice(syncIdx, nextIdx);
+  assert.match(syncBlock, /\/api\/restart/, '#btnSyncApp must trigger /api/restart');
+  assert.match(syncBlock, /\/api\/health/, '#btnSyncApp must poll /api/health');
+  assert.match(syncBlock, /bootId/, '#btnSyncApp must wait for a fresh server bootId');
+  assert.match(syncBlock, /location\.reload/, '#btnSyncApp must reload the UI');
+});

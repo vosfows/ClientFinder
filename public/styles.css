@@ -177,6 +177,15 @@ input, textarea, [contenteditable="true"] {
   vertical-align: -2px;
 }
 
+@keyframes phcfSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.status-pill-btn.syncing .ui-icon {
+  animation: phcfSpin 0.85s linear infinite;
+}
+
 /* ==================== APP SHELL & STICKY TOPBAR ==================== */
 .app-shell {
   min-height: 100vh;

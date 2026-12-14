@@ -1,6 +1,8 @@
 import dns from 'node:dns';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openDatabase } from '../db/database.js';
@@ -30,12 +32,14 @@ export function createAppServer({
   auditImpl = auditWebsite,
   pagespeedImpl = runPageSpeedAudit,
   onShutdown = null,
+  onRestart = null,
   mailDeps = {},
   enableBackgroundFollowups = false,
 } = {}) {
   const db = openDatabase(dbPath);
   const router = createRouter();
-  registerApiRoutes(router, { db, fetchImpl, auditImpl, pagespeedImpl, onShutdown, mailDeps });
+  const bootId = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  registerApiRoutes(router, { db, fetchImpl, auditImpl, pagespeedImpl, onShutdown, onRestart, bootId, mailDeps });
 
   let bgTimer = null;
   let bgRunning = false;
@@ -168,11 +172,46 @@ export function createAppServer({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   let appRef = null;
+  let isRestarting = false;
   appRef = createAppServer({
     enableBackgroundFollowups: true,
     onShutdown: () => {
       setTimeout(() => {
         appRef.close().then(() => process.exit(0));
+      }, 60);
+    },
+    onRestart: () => {
+      if (isRestarting) return;
+      isRestarting = true;
+      setTimeout(() => {
+        appRef.close().then(() => {
+          let stdio = 'ignore';
+          let logFd = null;
+          try {
+            const dataDir = path.join(PROJECT_ROOT, 'data');
+            fs.mkdirSync(dataDir, { recursive: true });
+            logFd = fs.openSync(path.join(dataDir, 'server.log'), 'a');
+            stdio = ['ignore', logFd, logFd];
+          } catch {
+            stdio = 'ignore';
+          }
+          const child = spawn(process.execPath, [__filename], {
+            cwd: PROJECT_ROOT,
+            env: { ...process.env },
+            detached: true,
+            windowsHide: true,
+            stdio,
+          });
+          child.unref();
+          if (logFd != null) {
+            try {
+              fs.closeSync(logFd);
+            } catch {
+              // ignore
+            }
+          }
+          process.exit(0);
+        });
       }, 60);
     },
   });

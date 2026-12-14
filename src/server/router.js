@@ -139,7 +139,7 @@ export function serveStatic(req, res, publicDir) {
   res.writeHead(200, {
     'Content-Type': mime,
     'Content-Length': buf.length,
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-store',
   });
   if (method === 'HEAD') {
     res.end();

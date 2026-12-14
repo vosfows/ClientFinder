@@ -55,6 +55,47 @@ test('POST /api/shutdown invokes callback on localhost and rejects non-localhost
   }
 });
 
+test('POST /api/restart invokes callback on localhost, rejects non-localhost Host header, and /api/health returns bootId', async () => {
+  let restartCalled = false;
+  const app = createAppServer({
+    dbPath: ':memory:',
+    onRestart: () => {
+      restartCalled = true;
+    },
+  });
+  try {
+    const health = (await app.inject({ method: 'GET', url: '/api/health' })).json();
+    assert.equal(health.ok, true);
+    assert.ok(typeof health.bootId === 'string' && health.bootId.length > 0, 'health should return bootId');
+
+    const staticRes = await app.inject({ method: 'GET', url: '/styles.css' });
+    assert.equal(staticRes.status, 200);
+    assert.equal(staticRes.headers['Cache-Control'], 'no-store');
+
+    const blocked = await app.inject({
+      method: 'POST',
+      url: '/api/restart',
+      headers: { host: 'evil.example.com' },
+    });
+    assert.equal(blocked.status, 403);
+    assert.equal(restartCalled, false);
+
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/restart',
+      headers: { host: '127.0.0.1:3456' },
+    });
+    assert.equal(ok.status, 200);
+    const body = ok.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.restarting, true);
+    assert.equal(body.bootId, health.bootId);
+    assert.equal(restartCalled, true);
+  } finally {
+    await app.close();
+  }
+});
+
 test('findBrowserExecutable prioritizes Edge > Chrome > Brave and buildBrowserArgs sets isolated app mode', () => {
   const fakeExists = (p) => p.endsWith('brave.exe');
   assert.match(findBrowserExecutable({ existsSync: fakeExists }), /brave\.exe$/i);
