@@ -173,3 +173,11 @@ test('drawer-tabs sets flex-shrink: 0 so scrolling drawer content (e.g. AI Site 
   assert.ok(match, '.drawer-tabs CSS rule must exist');
   assert.match(match[1], /flex-shrink\s*:\s*0/, '.drawer-tabs has overflow-x: auto inside flex-column .drawer-body and must set flex-shrink: 0');
 });
+
+test('styles.css disables accidental double-click text selection on UI chrome while keeping inputs and textareas selectable', () => {
+  const css = fs.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const bodyMatch = css.match(/\nbody\s*\{([^}]*)\}/);
+  assert.ok(bodyMatch, 'body CSS rule must exist');
+  assert.match(bodyMatch[1], /user-select\s*:\s*none/, 'body must set user-select: none');
+  assert.match(css, /input,\s*textarea[\s\S]{0,60}\{[^}]*user-select\s*:\s*text/, 'inputs and textareas must remain selectable');
+});
