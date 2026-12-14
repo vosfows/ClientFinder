@@ -166,3 +166,10 @@ test('hidden Settings tab validation switches to invalid pane and drawer action 
   assert.match(proposalBlock, /origHtml/, 'btnGenerateProposal must snapshot origHtml');
   assert.match(proposalBlock, /btn\.innerHTML\s*=\s*origHtml/, 'btnGenerateProposal must restore origHtml in finally');
 });
+
+test('drawer-tabs sets flex-shrink: 0 so scrolling drawer content (e.g. AI Site Critique) never collapses the 4 tab buttons', () => {
+  const css = fs.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const match = css.match(/\.drawer-tabs\s*\{([^}]*)\}/);
+  assert.ok(match, '.drawer-tabs CSS rule must exist');
+  assert.match(match[1], /flex-shrink\s*:\s*0/, '.drawer-tabs has overflow-x: auto inside flex-column .drawer-body and must set flex-shrink: 0');
+});

@@ -984,6 +984,7 @@ input:focus, select:focus, textarea:focus {
   align-items: flex-start;
   gap: 12px;
   background: var(--surface);
+  flex-shrink: 0;
 }
 
 .drawer-header-left {
@@ -1014,12 +1015,14 @@ input:focus, select:focus, textarea:focus {
   gap: 8px;
   flex-wrap: wrap;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .drawer-alerts {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .drawer-tabs {
@@ -1030,6 +1033,8 @@ input:focus, select:focus, textarea:focus {
   border: 1px solid var(--border);
   border-radius: 11px;
   overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
 }
 
 .drawer-tab {
@@ -1042,6 +1047,7 @@ input:focus, select:focus, textarea:focus {
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1059,6 +1065,7 @@ input:focus, select:focus, textarea:focus {
   display: none;
   flex-direction: column;
   gap: 14px;
+  flex-shrink: 0;
 }
 
 .drawer-tab-panel.active {
