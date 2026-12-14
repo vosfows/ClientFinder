@@ -196,3 +196,16 @@ test('topbar exposes Sync/Refresh button wired to POST /api/restart, /api/health
   assert.match(syncBlock, /bootId/, '#btnSyncApp must wait for a fresh server bootId');
   assert.match(syncBlock, /location\.reload/, '#btnSyncApp must reload the UI');
 });
+
+test('app uses the Modern Lead Radar / Compass Pin SVG logo in favicon.svg and topbar brand-mark (no PH letters)', () => {
+  const favicon = fs.readFileSync(new URL('../public/favicon.svg', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(favicon, /<text\b/i, 'favicon.svg should be a clean geometric symbol without text letters');
+  assert.match(favicon, /<circle\b/i, 'favicon.svg should include radar rings / ping');
+  assert.match(favicon, /<path\b/i, 'favicon.svg should include the compass/map pin path');
+
+  const brandBlock = html.slice(html.indexOf('class="brand-mark"'), html.indexOf('class="brand-title"'));
+  assert.match(brandBlock, /<svg\b/i, 'topbar .brand-mark should render the inline SVG logo');
+  assert.doesNotMatch(brandBlock, />PH</, 'topbar .brand-mark should no longer render plain PH letters');
+});

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PH Client Finder — Local Web Dev Lead Engine</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#f6f7f9" id="metaThemeColor" />
   <script>
@@ -25,7 +25,33 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand">
-          <div class="brand-mark">PH</div>
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="bmBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#0F172A"/>
+                  <stop offset="55%" stop-color="#112A36"/>
+                  <stop offset="100%" stop-color="#0B4340"/>
+                </linearGradient>
+                <linearGradient id="bmSweep" x1="32" y1="32" x2="52" y2="14" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.34"/>
+                  <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="bmPin" x1="20" y1="14" x2="44" y2="52" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFFFFF"/>
+                  <stop offset="100%" stop-color="#CCFBF1"/>
+                </linearGradient>
+              </defs>
+              <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#bmBg)" stroke="#2DD4BF" stroke-opacity="0.34" stroke-width="1.8"/>
+              <path d="M32 32 L46 15 A22 22 0 0 1 54 32 Z" fill="url(#bmSweep)"/>
+              <circle cx="32" cy="32" r="21" stroke="#2DD4BF" stroke-opacity="0.28" stroke-width="1.8"/>
+              <path d="M32 14.5C24.54 14.5 18.5 20.54 18.5 28C18.5 37.6 32 50.5 32 50.5C32 50.5 45.5 37.6 45.5 28C45.5 20.54 39.46 14.5 32 14.5Z" fill="url(#bmPin)"/>
+              <circle cx="32" cy="28" r="6" fill="#0F2933"/>
+              <circle cx="32" cy="28" r="2.8" fill="#2DD4BF"/>
+              <circle cx="47.5" cy="17.5" r="4.6" fill="#2DD4BF" fill-opacity="0.3"/>
+              <circle cx="47.5" cy="17.5" r="2.6" fill="#5EEAD4"/>
+            </svg>
+          </div>
           <div>
             <div class="brand-title">PH Client Finder</div>
             <div class="brand-sub">PH SMB Web Dev Engine</div>
