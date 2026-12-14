@@ -2,12 +2,10 @@
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $VbsPath = Join-Path $ProjectRoot 'desktop\launch.vbs'
-$IconPath = Join-Path $ProjectRoot 'assets\ph-client-finder.ico'
+$IconPath = Join-Path $ProjectRoot 'assets\ph-client-finder-radar.ico'
 
-if (-not (Test-Path $IconPath)) {
-  Write-Host 'Generating PH Client Finder app icon...'
-  & node (Join-Path $ProjectRoot 'scripts\build-icon.js')
-}
+Write-Host 'Generating PH Client Finder app icon...'
+& node (Join-Path $ProjectRoot 'scripts\build-icon.js')
 
 $WshShell = New-Object -ComObject WScript.Shell
 $DesktopDir = $WshShell.SpecialFolders.Item('Desktop')
@@ -27,7 +25,28 @@ foreach ($ShortcutPath in $Targets) {
   $Shortcut.Description = 'PH Client Finder — Local SMB Web Dev Lead Engine'
   $Shortcut.WindowStyle = 7
   $Shortcut.Save()
-  Write-Host "Created shortcut: $ShortcutPath"
+  Write-Host "Updated shortcut: $ShortcutPath"
 }
 
-Write-Host 'Done! You can now launch PH Client Finder from your Desktop or Start Menu.'
+# Notify Windows Explorer to refresh Desktop & Start Menu icon cache immediately
+try {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PhcfShellNotify {
+  [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+  public static extern void SHChangeNotify(int wEventId, int uFlags, IntPtr dwItem1, IntPtr dwItem2);
+}
+"@ -ErrorAction SilentlyContinue
+  [PhcfShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+} catch {
+  # ignore if Shell32 notify unavailable
+}
+
+try {
+  & "$env:SystemRoot\System32\ie4uinit.exe" -show 2>$null
+} catch {
+  # ignore
+}
+
+Write-Host 'Done! Your Desktop and Start Menu icon is now updated.'

@@ -12,6 +12,8 @@ const publicDir = path.join(root, 'public');
 fs.mkdirSync(assetsDir, { recursive: true });
 fs.mkdirSync(publicDir, { recursive: true });
 
-fs.writeFileSync(path.join(assetsDir, 'ph-client-finder.ico'), generateBrandIco([32, 64, 256]));
+const icoBuf = generateBrandIco([32, 64, 256]);
+fs.writeFileSync(path.join(assetsDir, 'ph-client-finder.ico'), icoBuf);
+fs.writeFileSync(path.join(assetsDir, 'ph-client-finder-radar.ico'), icoBuf);
 fs.writeFileSync(path.join(publicDir, 'icon-192.png'), generateBrandPng(192));
-console.log('Generated assets/ph-client-finder.ico and public/icon-192.png');
+console.log('Generated assets/ph-client-finder.ico, assets/ph-client-finder-radar.ico, and public/icon-192.png');
