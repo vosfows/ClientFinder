@@ -49,6 +49,8 @@ function ensureSignatureAndOptOut(body, effectiveSender, language) {
   return text;
 }
 
+const NON_DEFECT_FINDING_CODES = new Set(['high_vitality', 'actively_looking', 'recently_opened']);
+
 function describeVerifiedHook(lead, safeFindings, language) {
   const status = lead.website_status || 'missing';
   const preset = getNichePreset(lead.niche);
@@ -60,7 +62,17 @@ function describeVerifiedHook(lead, safeFindings, language) {
       ? `nakita ko po yung ${lead.name} online at mukhang maganda yung reputation ninyo — may quick idea lang po ako para mas madali mag-book o mag-inquire ang clients online`
       : `came across ${lead.name} and thought a clean, mobile-first website upgrade with easy online ${preset.ctaLabel.toLowerCase()} could help convert even more local searches`;
   }
-  if (lead.lead_intent === 'actively_looking' && status === 'missing') {
+  if (lead.lead_intent === 'actively_looking') {
+    const liveDefects =
+      status === 'live'
+        ? safeFindings.filter((f) => !NON_DEFECT_FINDING_CODES.has(f.code)).slice(0, 1)
+        : [];
+    if (liveDefects.length > 0) {
+      const defect = liveDefects[0].label.toLowerCase();
+      return isTaglish
+        ? `nakita ko po yung recent post ninyo na naghahanap ng web/CRM developer — PH-based developer po ako, at napansin ko rin sa current site ninyo na ${defect}`
+        : `saw your recent public post looking for a web/CRM developer — I am a PH-based developer, and while reviewing your current site I also noticed ${defect}`;
+    }
     return isTaglish
       ? 'nakita ko po yung recent post ninyo na naghahanap ng web/CRM developer — PH-based developer po ako at willing mag-share ng mabilis na scope at timeline para sa project ninyo'
       : 'saw your recent public post looking for a web/CRM developer — I am a PH-based developer and would be happy to share a clear scope, timeline, and sample work for your project';
@@ -86,7 +98,7 @@ function describeVerifiedHook(lead, safeFindings, language) {
       : "tried opening the website link on your listing and it wasn't loading properly";
   }
 
-  const issues = safeFindings.filter((f) => f.code !== 'high_vitality').slice(0, 2);
+  const issues = safeFindings.filter((f) => !NON_DEFECT_FINDING_CODES.has(f.code)).slice(0, 2);
   if (issues.length > 0) {
     const joined = issues.map((i) => i.label.toLowerCase()).join(' and ');
     return isTaglish

@@ -625,3 +625,273 @@ test('v2.2 Minimal Bento UI wires PageSpeed gauges, Intent Source Card, Recommen
   assert.match(psBlock, /origHtml/, 'btnRunPageSpeed must snapshot origHtml');
   assert.match(psBlock, /btn\.innerHTML\s*=\s*origHtml/, 'btnRunPageSpeed must restore origHtml in finally');
 });
+
+test('Review Fix #1 (Critical): runPageSpeedAudit treats null Lighthouse scores as missing (ok:false), never 0/100', async () => {
+  const nullScoreFetch = async () =>
+    new Response(
+      JSON.stringify({
+        lighthouseResult: {
+          runtimeError: { code: 'NO_FCP', message: 'The page did not paint any content.' },
+          categories: {
+            performance: { score: null },
+            seo: { score: null },
+          },
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+
+  const res = await runPageSpeedAudit({ url: 'https://blocked-waf.ph', fetchImpl: nullScoreFetch });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 502);
+  assert.match(res.error, /did not paint|no Lighthouse/i);
+
+  // Partial null (performance null, seo valid) must NOT coerce mobileScore to 0
+  const partialNullFetch = async () =>
+    new Response(
+      JSON.stringify({
+        lighthouseResult: {
+          categories: {
+            performance: { score: null },
+            seo: { score: 0.85 },
+          },
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  const partial = await runPageSpeedAudit({ url: 'https://partial.ph', fetchImpl: partialNullFetch });
+  assert.equal(partial.ok, true);
+  assert.equal(partial.mobileScore, null);
+  assert.equal(partial.seoScore, 85);
+});
+
+test('Review Fix #2 & #3: auditWebsite checks /contact even when /about appears first, never flags broken /about as broken contact, and follows up to 2 HEAD redirects', async () => {
+  // Case A: /about is first in navbar and returns 200, /contact returns 301 -> /contact/ -> 404 (with homepage email so HEAD path runs)
+  const navRedirectFetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u === 'https://salon-nav.ph' || u === 'https://salon-nav.ph/') {
+      return new Response(
+        '<html><head><meta name="viewport" content="width=device-width"></head><body><nav><a href="/about">About</a><a href="/contact">Contact</a></nav><p>Email: hello@salon-nav.ph · Rates ₱500</p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      );
+    }
+    if (u.endsWith('/about')) {
+      return new Response('<html><body>About us</body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (u.endsWith('/contact') && opts.method === 'HEAD') {
+      return new Response('', { status: 301, headers: { location: '/contact/' } });
+    }
+    if (u.endsWith('/contact/') && opts.method === 'HEAD') {
+      return new Response('', { status: 404 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+  const navAudit = await auditWebsite({ websiteUrl: 'https://salon-nav.ph', niche: 'salon', fetchImpl: navRedirectFetch });
+  assert.equal(navAudit.websiteStatus, 'live');
+  assert.equal(navAudit.contactLinkBroken, true);
+  assert.equal(navAudit.contactHttpStatus, 404);
+
+  // Case B: only /about link exists and returns 404 — must NOT flag contactLinkBroken
+  const brokenAboutFetch = async (url) => {
+    const u = String(url);
+    if (u === 'https://about-only.ph' || u === 'https://about-only.ph/') {
+      return new Response(
+        '<html><head><meta name="viewport" content="width=device-width"></head><body><a href="/about">About Us</a><p>Prices ₱400</p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  };
+  const aboutAudit = await auditWebsite({ websiteUrl: 'https://about-only.ph', niche: 'salon', fetchImpl: brokenAboutFetch });
+  assert.equal(aboutAudit.websiteStatus, 'live');
+  assert.equal(aboutAudit.contactLinkBroken, false);
+});
+
+test('Review Fix #4: pitch-generator and ai-analyzer never leak actively_looking or recently_opened into live-site defect copy', async () => {
+  const activeLiveLead = {
+    name: 'Makati Agency PH',
+    niche: 'local_service',
+    city: 'Makati',
+    website_status: 'live',
+    lead_intent: 'actively_looking',
+    source_url: 'https://makatiagency.ph/rfp',
+    source_snippet: 'Looking for a custom CRM developer.',
+    audit_findings: [
+      { code: 'actively_looking', label: 'Actively looking for a web/CRM developer', points: 30, safe_for_outreach: true },
+      { code: 'missing_pricing', label: 'No visible service pricing or rates listed on homepage', points: 8, safe_for_outreach: true },
+    ],
+  };
+
+  const activeAi = await analyzeWebsiteWithAi({ lead: activeLiveLead, settings: {} });
+  assert.doesNotMatch(activeAi.design_assessment, /opportunities:.*actively looking/i);
+
+  const activePitch = await generateOutreachPitches({
+    lead: activeLiveLead,
+    sender: { sender_name: 'Mark Kevin', sender_email: 'markkevincacho@gmail.com', sender_phone: '09454675801' },
+    language: 'english',
+    settings: {},
+  });
+  assert.doesNotMatch(activePitch.email_body, /noticed on your current site that actively looking/i);
+  assert.match(activePitch.email_body, /public post|looking for a web\/CRM developer/i);
+
+  const newShopLiveLead = {
+    name: 'Fresh Cut Barbershop',
+    niche: 'barbershop',
+    city: 'BGC',
+    website_status: 'live',
+    rating: 4.9,
+    review_count: 3,
+    audit_findings: [
+      { code: 'recently_opened', label: 'Recently opened / emerging business (4.9★ from 3 reviews)', points: 10, safe_for_outreach: true },
+    ],
+  };
+
+  const newShopAi = await analyzeWebsiteWithAi({ lead: newShopLiveLead, settings: {} });
+  assert.doesNotMatch(newShopAi.design_assessment, /recently opened/i);
+
+  const newShopPitch = await generateOutreachPitches({
+    lead: newShopLiveLead,
+    sender: { sender_name: 'Mark Kevin', sender_email: 'markkevincacho@gmail.com', sender_phone: '09454675801' },
+    language: 'english',
+    settings: {},
+  });
+  assert.doesNotMatch(newShopPitch.email_body, /noticed on your current site that recently opened/i);
+});
+
+test('Review Fix #5 & #7: leads-repo clears stale final_url/pagespeed on website_url change or ineligible audit, and triggers needsReaudit on intent enrichment', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const leadsRepo = createLeadsRepo(db);
+    const created = leadsRepo.upsertOrEnrichLead({
+      name: 'Glow Studio PH',
+      niche: 'salon',
+      city: 'Makati',
+      source_provider: 'serper',
+      external_id: 'maps-glow-1',
+      website_url: 'https://old-glow.ph',
+      phone_raw: '09171234567',
+      rating: 4.5,
+      review_count: 25,
+    });
+    leadsRepo.saveAuditResult(created.lead.id, {
+      website_status: 'live',
+      final_url: 'https://old-glow.ph/home',
+      score: 40,
+      tier: 'Warm',
+      audit_findings: [{ code: 'non_https', label: 'Not HTTPS', points: 25, safe_for_outreach: true }],
+    });
+    leadsRepo.savePageSpeedResult(created.lead.id, {
+      pagespeed_mobile: 32,
+      pagespeed_seo: 58,
+      score: 63,
+      tier: 'Warm',
+      audit_findings: [
+        { code: 'non_https', label: 'Not HTTPS', points: 25, safe_for_outreach: true },
+        { code: 'poor_mobile_pagespeed', label: 'Poor mobile speed (32/100 on Google PageSpeed)', points: 15, safe_for_outreach: true },
+      ],
+    });
+
+    // Updating website_url must clear stale final_url and pagespeed_*
+    const urlChanged = leadsRepo.updateLead(created.lead.id, { website_url: 'https://new-glow.ph' });
+    assert.equal(urlChanged.final_url, null);
+    assert.equal(urlChanged.pagespeed_mobile, null);
+    assert.equal(urlChanged.pagespeed_seo, null);
+    assert.equal(urlChanged.pagespeed_audited_at, null);
+
+    // Save PageSpeed again, then re-audit as unreachable -> must clear pagespeed_*
+    leadsRepo.savePageSpeedResult(created.lead.id, {
+      pagespeed_mobile: 40,
+      pagespeed_seo: 60,
+      score: 65,
+      tier: 'Hot',
+      audit_findings: [],
+    });
+    const nowDown = leadsRepo.saveAuditResult(created.lead.id, {
+      website_status: 'unreachable',
+      final_url: 'https://new-glow.ph',
+      score: 75,
+      tier: 'Hot',
+      audit_findings: [{ code: 'unreachable_website', label: 'Down', points: 60, safe_for_outreach: true }],
+    });
+    assert.equal(nowDown.pagespeed_mobile, null);
+    assert.equal(nowDown.pagespeed_seo, null);
+    assert.equal(nowDown.pagespeed_audited_at, null);
+
+    // Cross-provider serper_web enrichment on existing Maps lead must trigger needsReaudit
+    const enriched = leadsRepo.upsertOrEnrichLead({
+      name: 'Glow Studio PH',
+      niche: 'salon',
+      city: 'Makati',
+      source_provider: 'serper_web',
+      external_id: 'https://reddit.com/r/phclassifieds/glow',
+      lead_intent: 'actively_looking',
+      source_url: 'https://reddit.com/r/phclassifieds/glow',
+      source_snippet: 'Need a website redesign for Glow Studio PH',
+    });
+    assert.equal(enriched.action, 'enriched');
+    assert.equal(enriched.needsReaudit, true);
+    assert.equal(enriched.lead.lead_intent, 'actively_looking');
+  } finally {
+    db.close();
+  }
+});
+
+test('Review Fix #6: mergePageSpeedFindings does not drift after 100-score clamp and preserves 0-score disqualifiers', () => {
+  // Clamped at 100 round-trip: live base (80 cap) + vitality (15) = 95 -> +23 PS = 100 -> +0 PS must return 95 (not 77)
+  const highBaseLead = {
+    website_status: 'live',
+    rating: 4.5,
+    review_count: 25,
+    phone_raw: '09171234567',
+    score: 95,
+    audit_findings: [
+      { code: 'non_https', label: 'No HTTPS', points: 25, safe_for_outreach: true },
+      { code: 'no_mobile_viewport', label: 'No viewport', points: 25, safe_for_outreach: true },
+      { code: 'free_subdomain', label: 'Free subdomain', points: 20, safe_for_outreach: true },
+      { code: 'missing_niche_cta', label: 'No CTA', points: 15, safe_for_outreach: true },
+      { code: 'high_vitality', label: 'Active business (4.5★ from 25 reviews)', points: 15, safe_for_outreach: true },
+    ],
+  };
+  const poorRun = mergePageSpeedFindings({ lead: highBaseLead, mobileScore: 30, seoScore: 55 });
+  assert.equal(poorRun.score, 100);
+  const improvedRun = mergePageSpeedFindings({
+    lead: { ...highBaseLead, score: poorRun.score, audit_findings: poorRun.audit_findings },
+    mobileScore: 95,
+    seoScore: 96,
+  });
+  assert.equal(improvedRun.score, 95);
+
+  // Disqualified lead (score 0) must stay 0 / Skip even after PageSpeed
+  const closedLead = {
+    website_status: 'live',
+    business_status: 'CLOSED_PERMANENTLY',
+    score: 0,
+    audit_findings: [
+      { code: 'closed_permanently', label: 'Business marked permanently closed', points: 0, safe_for_outreach: false },
+    ],
+  };
+  const closedMerged = mergePageSpeedFindings({ lead: closedLead, mobileScore: 25, seoScore: 40 });
+  assert.equal(closedMerged.score, 0);
+  assert.equal(closedMerged.tier, 'Skip');
+});
+
+test('Review Fix #8 & #9: serper-web parenthesizes custom OR queries for PH scope, and UI suppresses Bad Map Data warnings on Web Intent leads', async () => {
+  let sentQ = '';
+  await discoverSerperWeb({
+    niche: 'local_service',
+    location: 'Makati',
+    intentQuery: '"looking for custom CRM developer" OR "WordPress developer"',
+    apiKey: 'test-key',
+    fetchImpl: async (_url, opts) => {
+      sentQ = JSON.parse(opts.body).q;
+      return new Response(JSON.stringify({ organic: [] }), { status: 200 });
+    },
+  });
+  assert.match(sentQ, /^\("looking for custom CRM developer" OR "WordPress developer"\)\s+"Makati"\s+Philippines$/);
+
+  const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const geoBadgeBlock = js.slice(js.indexOf('function geoBadge('), js.indexOf('function geoBadge(') + 450);
+  assert.match(geoBadgeBlock, /serper_web/, 'geoBadge must suppress Maps warnings for serper_web leads without Maps URL');
+  const drawerAlertBlock = js.slice(js.indexOf("lead.geo_accuracy === 'bad'") - 160, js.indexOf("lead.geo_accuracy === 'bad'") + 260);
+  assert.match(drawerAlertBlock, /serper_web/, 'Lead drawer alert banner must suppress Maps-pin danger alert for serper_web leads without Maps URL');
+});

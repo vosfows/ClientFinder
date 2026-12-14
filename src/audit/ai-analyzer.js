@@ -2,10 +2,13 @@ import { getNichePreset } from '../config/niches.js';
 import { generateJsonWithAi } from '../outreach/ai-client.js';
 
 const BANNED_BLOCKED_RE = /\b(broken|down|offline|unreachable|not working|404|500)\b/i;
+const NON_DEFECT_FINDING_CODES = new Set(['high_vitality', 'actively_looking', 'recently_opened']);
 
 function buildLocalAnalysis(lead, preset, nowIso) {
   const status = lead.website_status || 'missing';
-  const safeFindings = (lead.audit_findings || []).filter((f) => f.safe_for_outreach && f.code !== 'high_vitality');
+  const safeFindings = (lead.audit_findings || []).filter(
+    (f) => f.safe_for_outreach && !NON_DEFECT_FINDING_CODES.has(f.code)
+  );
   const codes = new Set(safeFindings.map((f) => f.code));
 
   let designAssessment = '';

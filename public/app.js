@@ -72,6 +72,7 @@ function statusBadge(lead) {
 
 function geoBadge(lead) {
   if (isClosedLead(lead)) return statusBadge(lead);
+  if (lead.source_provider === 'serper_web' && !lead.google_maps_url) return '';
   const level = lead.geo_accuracy;
   if (!level || level === 'ok') return '';
   const label = level === 'bad' ? 'Bad Map Data' : 'Rough Map Data';
@@ -612,7 +613,8 @@ function renderLeadDrawer(lead) {
       `<div class="alert-banner">${icon('alertTriangle')}<span>Manual check needed: this site blocked automated inspection (WAF/403). Glance at their live site before messaging — pitches will not claim it is down.</span></div>`
     );
   }
-  if (lead.geo_accuracy === 'bad' || lead.geo_accuracy === 'rough') {
+  const isWebIntentWithoutMap = lead.source_provider === 'serper_web' && !lead.google_maps_url;
+  if (!isWebIntentWithoutMap && (lead.geo_accuracy === 'bad' || lead.geo_accuracy === 'rough')) {
     alertItems.push(
       `<div class="alert-banner ${lead.geo_accuracy === 'bad' ? 'alert-banner-danger' : 'alert-banner-warn'}">${icon('mapPin')}<span>Map data is ${esc(lead.geo_accuracy)} — ${esc(lead.geo_accuracy_reason || 'pin or address is incomplete')}. Verify the pin in Google Maps before a visit or mailer.</span></div>`
     );

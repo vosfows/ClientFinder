@@ -4,6 +4,19 @@ const PAGESPEED_FINDING_CODES = new Set([
   'poor_seo_pagespeed',
 ]);
 
+const LIVE_DEFECT_FINDING_CODES = new Set([
+  'non_https',
+  'no_mobile_viewport',
+  'free_subdomain',
+  'stale_copyright',
+  'missing_niche_cta',
+  'broken_contact_link',
+  'missing_pricing',
+  'slow_load',
+]);
+
+const DISQUALIFIER_FINDING_CODES = new Set(['closed_permanently', 'low_rating_disqualified']);
+
 export function buildPageSpeedFindings(mobileScore, seoScore) {
   const findings = [];
   let points = 0;
@@ -46,18 +59,47 @@ export function buildPageSpeedFindings(mobileScore, seoScore) {
 
 export function mergePageSpeedFindings({ lead = {}, mobileScore = null, seoScore = null }) {
   const existing = Array.isArray(lead.audit_findings) ? lead.audit_findings : [];
-  let removedPts = 0;
-  const kept = [];
-  for (const f of existing) {
-    if (PAGESPEED_FINDING_CODES.has(f.code)) {
-      removedPts += Number(f.points || 0);
+  const kept = existing.filter((f) => !PAGESPEED_FINDING_CODES.has(f.code));
+
+  const businessStatus = String(lead.business_status || '').toUpperCase();
+  const rating = lead.rating != null ? Number(lead.rating) : null;
+  const reviews = lead.review_count != null ? Number(lead.review_count) : null;
+  const isDisqualified =
+    businessStatus === 'CLOSED_PERMANENTLY' ||
+    (rating !== null && reviews !== null && rating < 3.2 && reviews >= 10) ||
+    kept.some((f) => DISQUALIFIER_FINDING_CODES.has(f.code));
+
+  if (isDisqualified) {
+    return {
+      score: 0,
+      tier: 'Skip',
+      audit_findings: kept,
+    };
+  }
+
+  let liveDefectPts = 0;
+  let otherPts = 0;
+  let hasNoContactFinding = false;
+  let hasVitalityFinding = false;
+  for (const f of kept) {
+    const pts = Number(f.points || 0);
+    if (f.code === 'no_contact_channel') hasNoContactFinding = true;
+    if (f.code === 'high_vitality' || f.code === 'recently_opened') hasVitalityFinding = true;
+    if (LIVE_DEFECT_FINDING_CODES.has(f.code)) {
+      liveDefectPts += pts;
     } else {
-      kept.push(f);
+      otherPts += pts;
     }
   }
 
+  // Mirror scoreLead()'s neutral +5 vitality for unrated reachable non-intent leads
+  const isActivelyLooking = lead.lead_intent === 'actively_looking';
+  const unratedNeutralVitality =
+    !hasVitalityFinding && (rating === null || reviews === null) && !hasNoContactFinding && !isActivelyLooking ? 5 : 0;
+  const uncappedBaseScore = Math.min(80, liveDefectPts) + otherPts + unratedNeutralVitality;
+
   const ps = buildPageSpeedFindings(mobileScore, seoScore);
-  const nextScore = Math.max(0, Math.min(100, Math.round(Number(lead.score || 0) - removedPts + ps.points)));
+  const nextScore = Math.max(0, Math.min(100, Math.round(uncappedBaseScore + ps.points)));
   const nextTier = nextScore >= 65 ? 'Hot' : nextScore >= 35 ? 'Warm' : 'Skip';
 
   return {

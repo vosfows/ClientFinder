@@ -63,6 +63,9 @@ function buildIntentSearchQuery({ niche, location, intentQuery }) {
   const preset = getNichePreset(niche);
 
   let baseQuery = custom;
+  if (baseQuery && /\bOR\b/.test(baseQuery) && !(baseQuery.startsWith('(') && baseQuery.endsWith(')'))) {
+    baseQuery = `(${baseQuery})`;
+  }
   if (!baseQuery) {
     if (preset.id === 'local_service') {
       baseQuery = '("looking for web developer" OR "need custom CRM" OR "WordPress developer")';

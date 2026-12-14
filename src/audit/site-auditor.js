@@ -386,16 +386,25 @@ export async function auditWebsite({
   let contactLinkBroken = false;
   let contactHttpStatus = null;
 
-  if (inspection.contactPageUrl && inspection.contactPageUrl !== finalUrl) {
+  const explicitContactUrl =
+    inspection.contactPageUrl && inspection.contactPageUrl !== finalUrl ? inspection.contactPageUrl : null;
+  const secondaryScrapeUrl =
+    explicitContactUrl ||
+    (!contactEmail && inspection.aboutPageUrl && inspection.aboutPageUrl !== finalUrl ? inspection.aboutPageUrl : null);
+
+  if (secondaryScrapeUrl) {
     const contactTimeout = Math.min(4000, timeoutMs);
     if (!contactEmail) {
       try {
-        const contactRes = await fetchWithRedirects(inspection.contactPageUrl, fetchImpl, contactTimeout);
-        contactHttpStatus = contactRes.response.status;
-        if (contactHttpStatus === 404 || contactHttpStatus === 410) {
-          contactLinkBroken = true;
-          await contactRes.response.body?.cancel?.().catch?.(() => {});
-        } else if (contactHttpStatus >= 200 && contactHttpStatus < 300) {
+        const contactRes = await fetchWithRedirects(secondaryScrapeUrl, fetchImpl, contactTimeout);
+        const secStatus = contactRes.response.status;
+        if (explicitContactUrl) {
+          contactHttpStatus = secStatus;
+          if (secStatus === 404 || secStatus === 410) {
+            contactLinkBroken = true;
+          }
+        }
+        if (secStatus >= 200 && secStatus < 300) {
           const contactHtml = await readBodyCapped(contactRes.response, 524_288, contactTimeout);
           const contactInsp = inspectHtml(contactHtml, contactRes.finalUrl, nichePreset, currentYear);
           if (!contactEmail && contactInsp.emails[0]) contactEmail = contactInsp.emails[0];
@@ -413,24 +422,45 @@ export async function auditWebsite({
           await contactRes.response.body?.cancel?.().catch?.(() => {});
         }
       } catch {
-        // Secondary contact fetch is best-effort; never flag broken on transient errors
+        // Secondary contact/about fetch is best-effort; never flag broken on transient errors
       }
-    } else {
-      // Lightweight HEAD probe strictly for verified 404/410 (never flags WAF 403, 405, 429, or timeouts)
+    } else if (explicitContactUrl) {
+      // Lightweight HEAD probe following up to 2 redirect hops strictly for verified 404/410
+      // (never flags WAF 403, 405, 429, or timeouts)
       const controller = new AbortController();
       const headTimer = setTimeout(() => controller.abort(), contactTimeout);
       try {
-        const headRes = await fetchImpl(inspection.contactPageUrl, {
-          method: 'HEAD',
-          redirect: 'manual',
-          signal: controller.signal,
-          headers: { 'User-Agent': DEFAULT_USER_AGENT },
-        });
-        contactHttpStatus = headRes.status;
-        if (headRes.status === 404 || headRes.status === 410) {
-          contactLinkBroken = true;
+        let currentUrl = explicitContactUrl;
+        for (let hop = 0; hop <= 2; hop++) {
+          const headRes = await fetchImpl(currentUrl, {
+            method: 'HEAD',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: { 'User-Agent': DEFAULT_USER_AGENT },
+          });
+          await headRes.body?.cancel?.().catch?.(() => {});
+          contactHttpStatus = headRes.status;
+
+          if (headRes.status >= 300 && headRes.status < 400 && headRes.headers?.get('location')) {
+            if (hop === 2) break;
+            let nextUrl;
+            try {
+              nextUrl = new URL(headRes.headers.get('location'), currentUrl).toString();
+            } catch {
+              break;
+            }
+            if (!/^https?:\/\//i.test(nextUrl) || classifySocialUrl(nextUrl).isSocial || isNonWebsiteFileUrl(nextUrl)) {
+              break;
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+
+          if (headRes.status === 404 || headRes.status === 410) {
+            contactLinkBroken = true;
+          }
+          break;
         }
-        await headRes.body?.cancel?.().catch?.(() => {});
       } catch {
         // Ignore network/timeout errors on optional HEAD check
       } finally {

@@ -69,6 +69,7 @@ export function inspectHtml(rawHtml, baseUrl, nichePreset, currentYear = new Dat
   let instagramUrl = null;
   let tiktokUrl = null;
   let contactPageUrl = null;
+  let aboutPageUrl = null;
   let hasBookingLink = false;
 
   let baseOrigin = null;
@@ -108,11 +109,15 @@ export function inspectHtml(rawHtml, baseUrl, nichePreset, currentYear = new Dat
       hasBookingLink = true;
     }
 
-    if (!contactPageUrl && baseOrigin) {
+    if ((!contactPageUrl || !aboutPageUrl) && baseOrigin) {
       try {
         const u = new URL(full);
-        if (u.origin === baseOrigin && /\/(contact|contact-us|reach-us|about|inquire)\b/i.test(u.pathname)) {
-          contactPageUrl = full;
+        if (u.origin === baseOrigin) {
+          if (!contactPageUrl && /\/(contact|contact-us|reach-us|inquire)\b/i.test(u.pathname)) {
+            contactPageUrl = full;
+          } else if (!aboutPageUrl && /\/about(-us)?\b/i.test(u.pathname)) {
+            aboutPageUrl = full;
+          }
         }
       } catch {
         // ignore invalid href
@@ -162,5 +167,6 @@ export function inspectHtml(rawHtml, baseUrl, nichePreset, currentYear = new Dat
     instagramUrl,
     tiktokUrl,
     contactPageUrl,
+    aboutPageUrl,
   };
 }

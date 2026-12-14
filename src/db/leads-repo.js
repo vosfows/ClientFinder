@@ -271,13 +271,21 @@ export function createLeadsRepo(db) {
     if (norm.website_url && (!existing.website_url || (isHigherFidelity && !existing.root_domain && norm.root_domain))) {
       updates.website_url = norm.website_url;
       updates.root_domain = norm.root_domain;
+      updates.final_url = null;
+      updates.pagespeed_mobile = null;
+      updates.pagespeed_seo = null;
+      updates.pagespeed_audited_at = null;
       websiteAddedOrChanged = true;
     }
     if (norm.geo_lat != null && norm.geo_lng != null && (existing.geo_lat == null || isHigherFidelity)) {
       updates.geo_lat = norm.geo_lat;
       updates.geo_lng = norm.geo_lng;
     }
-    if (norm.lead_intent && !existing.lead_intent) updates.lead_intent = norm.lead_intent;
+    let intentAdded = false;
+    if (norm.lead_intent && !existing.lead_intent) {
+      updates.lead_intent = norm.lead_intent;
+      intentAdded = true;
+    }
     if (norm.source_url && !existing.source_url) updates.source_url = norm.source_url;
     if (norm.source_snippet && !existing.source_snippet) updates.source_snippet = norm.source_snippet;
 
@@ -307,7 +315,8 @@ export function createLeadsRepo(db) {
     addActivity(existing.id, 'enriched', `Enriched metadata from ${norm.source_provider}`, nowIso);
 
     const needsReaudit =
-      !TERMINAL_STAGES.has(existing.stage) && (websiteAddedOrChanged || (ratingAdded && existing.stage === 'New'));
+      !TERMINAL_STAGES.has(existing.stage) &&
+      (websiteAddedOrChanged || intentAdded || (ratingAdded && existing.stage === 'New'));
     return { action: 'enriched', needsReaudit, lead: getLead(existing.id) };
   }
 
@@ -407,6 +416,12 @@ export function createLeadsRepo(db) {
       const social = websiteUrl ? classifySocialUrl(websiteUrl) : { isSocial: false };
       updates.website_url = websiteUrl;
       updates.root_domain = websiteUrl && !social.isSocial ? extractRootDomain(websiteUrl) : null;
+      if (websiteUrl !== (existing.website_url || null)) {
+        updates.final_url = null;
+        updates.pagespeed_mobile = null;
+        updates.pagespeed_seo = null;
+        updates.pagespeed_audited_at = null;
+      }
     }
     if (patch.phone_raw !== undefined) {
       const phone = normalizePhPhone(patch.phone_raw);
@@ -503,18 +518,28 @@ export function createLeadsRepo(db) {
     if (!existing) return null;
 
     const extracted = result.extracted_contacts || {};
+    const findingsList = Array.isArray(result.audit_findings) ? result.audit_findings : [];
+    const nextStatus = result.website_status || 'missing';
+    const isPdfOnly = findingsList.some((f) => f.code === 'pdf_only_site');
+    const pagespeedEligible = (nextStatus === 'live' && !isPdfOnly) || nextStatus === 'audit_blocked';
+
     const updates = {
-      website_status: result.website_status || 'missing',
+      website_status: nextStatus,
       final_url: result.final_url ?? existing.final_url,
       http_status: result.http_status ?? null,
       load_time_ms: result.load_time_ms ?? null,
       score: Math.max(0, Math.min(100, Math.round(Number(result.score ?? 0)))),
       tier: result.tier || 'Warm',
       needs_manual_check: result.needs_manual_check ? 1 : 0,
-      audit_findings_json: JSON.stringify(result.audit_findings || []),
+      audit_findings_json: JSON.stringify(findingsList),
       audited_at: nowIso,
       updated_at: nowIso,
     };
+    if (!pagespeedEligible) {
+      updates.pagespeed_mobile = null;
+      updates.pagespeed_seo = null;
+      updates.pagespeed_audited_at = null;
+    }
 
     if (extracted.email && !existing.email) updates.email = String(extracted.email).trim().toLowerCase();
     if (extracted.facebookUrl && !existing.facebook_url) {

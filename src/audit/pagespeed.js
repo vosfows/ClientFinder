@@ -1,6 +1,7 @@
 const PAGESPEED_API_URL = 'https://www.googleapis.com/pagespeedonline/v5/runPagespeed';
 
 function clampScore(rawFraction) {
+  if (rawFraction == null || rawFraction === '') return null;
   const num = Number(rawFraction);
   if (!Number.isFinite(num)) return null;
   return Math.max(0, Math.min(100, Math.round(num * 100)));
@@ -76,10 +77,13 @@ export async function runPageSpeedAudit({
   const seoScore = clampScore(categories.seo?.score);
 
   if (mobileScore == null && seoScore == null) {
+    const runtimeMsg = String(data?.lighthouseResult?.runtimeError?.message || '').trim();
     return {
       ok: false,
       status: 502,
-      error: 'Google PageSpeed Insights returned no Lighthouse Mobile or SEO scores for this URL.',
+      error: runtimeMsg
+        ? `Google PageSpeed Insights could not score this URL: ${runtimeMsg}`
+        : 'Google PageSpeed Insights returned no Lighthouse Mobile or SEO scores for this URL.',
     };
   }
 
